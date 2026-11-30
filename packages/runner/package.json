@@ -1,0 +1,14 @@
+{
+  "name": "@enclaus/runner",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Runs a worker's exploit against a target on a local chain (Foundry anvil) and reports whether the condition came true. Used by the arbiter.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@enclaus/core": "*",
+    "viem": "2.58.8"
+  }
+}

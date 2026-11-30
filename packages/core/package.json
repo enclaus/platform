@@ -1,0 +1,13 @@
+{
+  "name": "@enclaus/core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Shared logic: task lifecycle, conditions, sealing and hashing. Used by the arbiter, the worker agent and the web app.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "viem": "2.58.8"
+  }
+}

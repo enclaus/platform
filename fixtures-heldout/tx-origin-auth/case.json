@@ -1,0 +1,1 @@
+{ "condition": { "template": "role-taken", "getter": "owner()" }, "scenarioEth": "0" }

@@ -1,0 +1,170 @@
+// Data access for D1. Every state change goes through packages/core transition() and a
+// compare-and-set UPDATE (WHERE state = the state we read), so two requests racing on the same task
+// cannot both win, and the database triggers refuse anything the lifecycle forbids.
+
+import { type TaskEvent, type TaskProgress, type TaskState, transition } from "@enclaus/core";
+
+/** The subset of Cloudflare's D1Database this module uses (also implemented by the test adapter). */
+export interface Db {
+  prepare(sql: string): Statement;
+}
+export interface Statement {
+  bind(...values: unknown[]): Statement;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
+  run(): Promise<{ meta: { changes: number } }>;
+}
+
+export class ConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConflictError";
+  }
+}
+
+export interface TaskRow {
+  id: string;
+  requester: string;
+  state: TaskState;
+  bounty_usdg: string;
+  max_attempts: number;
+  attempts_used: number;
+  commitment: string;
+  public_summary: string;
+  chain_id: number;
+  deadline_hours: number;
+  agreement_id: string | null;
+  agreement_expires_at: number | null;
+  worker: string | null;
+  worker_key: string | null;
+  lock_tx: string | null;
+  winning_attempt: number | null;
+  release_tx: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+// ---------------------------------------------------------------- sign-in nonces
+
+/** Records a nonce as used. Returns false if it was already used (a replay). */
+export async function consumeNonce(db: Db, nonce: string, expiresAt: number): Promise<boolean> {
+  await db.prepare("DELETE FROM used_nonces WHERE expires_at < ?").bind(nowSeconds()).run();
+  const result = await db.prepare("INSERT OR IGNORE INTO used_nonces (nonce, expires_at) VALUES (?, ?)").bind(nonce, expiresAt).run();
+  return result.meta.changes === 1;
+}
+
+// ---------------------------------------------------------------- tasks
+
+export function newTaskId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export interface NewTask {
+  /** Chosen by the browser, because the sealed terms are bound to it (context "task-terms:<id>"). */
+  id: string;
+  requester: string;
+  bountyUsdg: string;
+  maxAttempts: number;
+  commitment: string;
+  publicSummary: string;
+  deadlineHours: number;
+}
+
+export async function createTask(db: Db, task: NewTask): Promise<TaskRow> {
+  const id = task.id;
+  if (!/^[0-9a-f]{16}$/.test(id)) throw new ConflictError("task id must be 16 hex characters");
+  const now = nowSeconds();
+  await db
+    .prepare(
+      `INSERT INTO tasks (id, requester, bounty_usdg, max_attempts, commitment, public_summary, deadline_hours, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(id, task.requester, task.bountyUsdg, task.maxAttempts, task.commitment, task.publicSummary, task.deadlineHours, now, now)
+    .run();
+  return (await getTask(db, id))!;
+}
+
+export function getTask(db: Db, id: string): Promise<TaskRow | null> {
+  return db.prepare("SELECT * FROM tasks WHERE id = ?").bind(id).first<TaskRow>();
+}
+
+export async function tasksOf(db: Db, requester: string): Promise<TaskRow[]> {
+  return (await db.prepare("SELECT * FROM tasks WHERE requester = ? ORDER BY created_at DESC LIMIT 100").bind(requester).all<TaskRow>()).results;
+}
+
+export async function openTasks(db: Db): Promise<TaskRow[]> {
+  return (await db.prepare("SELECT * FROM tasks WHERE state = 'open' ORDER BY created_at DESC LIMIT 100").all<TaskRow>()).results;
+}
+
+export async function tasksForWorker(db: Db, worker: string): Promise<TaskRow[]> {
+  return (await db.prepare("SELECT * FROM tasks WHERE worker = ? ORDER BY updated_at DESC LIMIT 100").bind(worker).all<TaskRow>()).results;
+}
+
+/** Columns an event may set alongside the state change. */
+export interface EventFields {
+  agreement_id?: string;
+  agreement_expires_at?: number;
+  worker?: string;
+  worker_key?: string;
+  lock_tx?: string;
+  winning_attempt?: number;
+  release_tx?: string;
+}
+const EVENT_COLUMNS = new Set(["agreement_id", "agreement_expires_at", "worker", "worker_key", "lock_tx", "winning_attempt", "release_tx"]);
+
+/**
+ * Applies a lifecycle event. `extra` sets other columns in the same UPDATE (e.g. worker and
+ * worker_key on request, agreement_id on lock). Throws IllegalTransitionError if the lifecycle
+ * forbids it, or ConflictError if the task changed since it was read.
+ */
+export async function applyEvent(db: Db, id: string, event: TaskEvent, extra: EventFields = {}): Promise<TaskRow> {
+  const current = await getTask(db, id);
+  if (!current) throw new ConflictError("no such task");
+  const before: TaskProgress = { state: current.state, attemptsUsed: current.attempts_used, maxAttempts: current.max_attempts };
+  const after = transition(before, event); // throws on an illegal event
+
+  const sets = ["state = ?", "attempts_used = ?", "updated_at = ?"];
+  const values: unknown[] = [after.state, after.attemptsUsed, nowSeconds()];
+  for (const [column, value] of Object.entries(extra)) {
+    if (value === undefined) continue;
+    if (!EVENT_COLUMNS.has(column)) throw new Error(`unexpected column ${column}`); // column names are never user input
+    sets.push(`${column} = ?`);
+    values.push(value);
+  }
+  if (event === "decline") sets.push("worker = NULL", "worker_key = NULL"); // the request is gone; the task is back on the market
+  const result = await db
+    .prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ? AND state = ? AND attempts_used = ?`)
+    .bind(...values, id, current.state, current.attempts_used)
+    .run();
+  if (result.meta.changes !== 1) throw new ConflictError("the task changed in the meantime, reload and try again");
+  return (await getTask(db, id))!;
+}
+
+// ---------------------------------------------------------------- sealed boxes
+
+export interface BoxRow {
+  id: string;
+  task_id: string;
+  kind: "terms" | "exploit" | "verdict-details";
+  attempt: number | null;
+  recipient: string;
+  body: string;
+  created_at: number;
+}
+
+export async function addBox(db: Db, box: Omit<BoxRow, "created_at">): Promise<void> {
+  await db
+    .prepare("INSERT INTO boxes (id, task_id, kind, attempt, recipient, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(box.id, box.task_id, box.kind, box.attempt, box.recipient, box.body, nowSeconds())
+    .run();
+}
+
+export async function boxesOf(db: Db, taskId: string, kind: BoxRow["kind"], recipient?: string): Promise<BoxRow[]> {
+  const sql = recipient
+    ? "SELECT * FROM boxes WHERE task_id = ? AND kind = ? AND recipient = ? ORDER BY created_at"
+    : "SELECT * FROM boxes WHERE task_id = ? AND kind = ? ORDER BY created_at";
+  const statement = recipient ? db.prepare(sql).bind(taskId, kind, recipient) : db.prepare(sql).bind(taskId, kind);
+  return (await statement.all<BoxRow>()).results;
+}

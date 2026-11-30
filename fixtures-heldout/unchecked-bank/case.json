@@ -1,0 +1,1 @@
+{ "condition": { "template": "funds-leave", "asset": { "kind": "eth" } }, "scenarioEth": "5" }

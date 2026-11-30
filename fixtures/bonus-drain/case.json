@@ -1,0 +1,1 @@
+{ "condition": { "template": "invariant", "lhs": "assets()", "op": ">=", "rhs": "liabilities()" }, "scenarioEth": "11" }

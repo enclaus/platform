@@ -1,0 +1,14 @@
+{
+  "name": "@enclaus/escrow",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Escrow adapter: Bull agreements on Robinhood Chain (create with an attest condition, attest, release, refund). Treats Bull's API as untrusted: every transaction it returns is decoded and checked before use.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@enclaus/core": "*",
+    "viem": "2.58.8"
+  }
+}

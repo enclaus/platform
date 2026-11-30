@@ -1,0 +1,1 @@
+{ "condition": { "template": "funds-leave", "asset": { "kind": "erc20", "getter": "token()" } }, "scenarioEth": "0" }

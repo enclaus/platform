@@ -1,0 +1,33 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+.wrangler/
+.open-next/
+.next/
+
+# Foundry
+fixtures/out/
+fixtures/cache/
+broadcast/
+
+# Secrets: never commit
+.dev.vars
+.prod.vars
+.env*
+*.pem
+*.key
+
+# Local noise
+*.log
+.DS_Store
+Thumbs.db
+prototype/dev/
+
+# Arbiter keys created by a local run
+arbiter/.data/
+
+# Pinned fork block for scripts/escrow-fork.ts
+.fork-block
+.fork-used
+packages/kestrel/.data/

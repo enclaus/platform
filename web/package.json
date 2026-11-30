@@ -1,0 +1,30 @@
+{
+  "name": "@enclaus/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Enclaus web app: site + app, Next.js on Cloudflare Workers (OpenNext), D1 + R2.",
+  "type": "module",
+  "scripts": {
+    "dev": "next dev --port 4880",
+    "build": "next build",
+    "typecheck": "tsc --noEmit",
+    "cf:build": "opennextjs-cloudflare build",
+    "cf:preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview --port 4881"
+  },
+  "dependencies": {
+    "@enclaus/core": "*",
+    "@opennextjs/cloudflare": "1.20.19",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "viem": "2.58.8",
+    "@enclaus/escrow": "*"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3",
+    "wrangler": "4.169.1"
+  }
+}

@@ -1,0 +1,17 @@
+# Only the arbiter, core and runner go into the image.
+**/node_modules
+.git
+.wrangler
+prototype
+brand
+docs
+fixtures
+scripts
+web
+worker-agent
+arbiter/.data
+arbiter/test
+packages/*/test
+**/.dev.vars
+**/.env*
+*.log

@@ -1,0 +1,163 @@
+// Data layer tests on Node's built-in SQLite, running the real migration file, through a tiny
+// adapter that behaves like Cloudflare D1. No extra packages.
+
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { beforeEach, describe, expect, it } from "vitest";
+import { IllegalTransitionError } from "@enclaus/core";
+import { ConflictError, type Db, addBox, applyEvent, boxesOf, consumeNonce, createTask, getTask, newTaskId, openTasks, tasksForWorker, tasksOf } from "../lib/db.ts";
+
+function d1(sqlite: DatabaseSync): Db {
+  return {
+    prepare(sql: string) {
+      let params: unknown[] = [];
+      const statement = {
+        bind(...values: unknown[]) {
+          params = values.map((v) => (v === undefined ? null : v));
+          return statement;
+        },
+        async first<T>() {
+          return (sqlite.prepare(sql).get(...(params as never[])) as T) ?? null;
+        },
+        async all<T>() {
+          return { results: sqlite.prepare(sql).all(...(params as never[])) as T[] };
+        },
+        async run() {
+          return { meta: { changes: Number(sqlite.prepare(sql).run(...(params as never[])).changes) } };
+        },
+      };
+      return statement;
+    },
+  };
+}
+
+let db: Db;
+let sqlite: DatabaseSync;
+const migration = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
+const requester = "0x1111111111111111111111111111111111111111";
+const newTask = () => createTask(db, { id: newTaskId(), requester, bountyUsdg: "50", maxAttempts: 2, commitment: `0x${"ab".repeat(32)}`, publicSummary: "Exploit check, 1 contract", deadlineHours: 72 });
+
+beforeEach(() => {
+  sqlite = new DatabaseSync(":memory:");
+  sqlite.exec(migration);
+  db = d1(sqlite);
+});
+
+describe("sign-in nonces", () => {
+  it("accepts a nonce once and refuses the replay", async () => {
+    const expires = Math.floor(Date.now() / 1000) + 600;
+    expect(await consumeNonce(db, "n1", expires)).toBe(true);
+    expect(await consumeNonce(db, "n1", expires)).toBe(false);
+    expect(await consumeNonce(db, "n2", expires)).toBe(true);
+  });
+});
+
+describe("tasks", () => {
+  it("creates a draft and lists it for its requester only", async () => {
+    const task = await newTask();
+    expect(task.state).toBe("draft");
+    expect(task.id).toMatch(/^[0-9a-f]{16}$/);
+    expect((await tasksOf(db, requester)).map((t) => t.id)).toEqual([task.id]);
+    expect(await tasksOf(db, "0x2222222222222222222222222222222222222222")).toEqual([]);
+  });
+
+  it("follows lifecycle v2: publish, request, lock to that worker, submit, condition true -> paid", async () => {
+    const task = await newTask();
+    await applyEvent(db, task.id, "publish");
+    expect((await openTasks(db)).map((t) => t.id)).toEqual([task.id]);
+    await applyEvent(db, task.id, "request", { worker: "0xw", worker_key: "ab".repeat(32) });
+    expect((await tasksForWorker(db, "0xw")).map((t) => t.id)).toEqual([task.id]);
+    await applyEvent(db, task.id, "lock", { agreement_id: "23", agreement_expires_at: 1_800_000_000 });
+    await applyEvent(db, task.id, "submit");
+    const paid = await applyEvent(db, task.id, "conditionTrue");
+    expect(paid).toMatchObject({ state: "paid", attempts_used: 1, agreement_id: "23", agreement_expires_at: 1_800_000_000, worker: "0xw" });
+  });
+
+  it("a declined request clears the worker and puts the task back on the market", async () => {
+    const task = await newTask();
+    await applyEvent(db, task.id, "publish");
+    await applyEvent(db, task.id, "request", { worker: "0xw", worker_key: "ab".repeat(32) });
+    expect(await applyEvent(db, task.id, "decline")).toMatchObject({ state: "open", worker: null, worker_key: null });
+  });
+
+  it("a worker out of attempts leaves the task exhausted until the deadline refund", async () => {
+    const task = await newTask();
+    await applyEvent(db, task.id, "publish");
+    await applyEvent(db, task.id, "request", { worker: "0xw" });
+    await applyEvent(db, task.id, "lock", { agreement_id: "24" });
+    for (let i = 0; i < 2; i++) {
+      await applyEvent(db, task.id, "submit");
+      await applyEvent(db, task.id, "conditionFalse");
+    }
+    expect((await getTask(db, task.id))!.state).toBe("exhausted");
+    expect((await applyEvent(db, task.id, "deadlinePassed")).state).toBe("refunded");
+  });
+
+  it("refuses events the lifecycle forbids", async () => {
+    const task = await newTask();
+    await expect(applyEvent(db, task.id, "conditionTrue")).rejects.toThrow(IllegalTransitionError);
+    await expect(applyEvent(db, task.id, "deadlinePassed")).rejects.toThrow(IllegalTransitionError);
+    await expect(applyEvent(db, task.id, "lock")).rejects.toThrow(IllegalTransitionError); // no lock without a requesting worker
+  });
+
+  it("lets only one of two racing updates win", async () => {
+    const task = await newTask();
+    await applyEvent(db, task.id, "publish");
+    const results = await Promise.allSettled([applyEvent(db, task.id, "request", { worker: "0xa" }), applyEvent(db, task.id, "request", { worker: "0xb" })]);
+    // node:sqlite is synchronous, so the second request sees "requested" and the lifecycle refuses it;
+    // on D1 the compare-and-set UPDATE catches the same race as a ConflictError.
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+  });
+
+  it("the database itself refuses changes to a finished task and unknown states", async () => {
+    const task = await newTask();
+    await applyEvent(db, task.id, "cancel");
+    expect(() => sqlite.prepare("UPDATE tasks SET state = 'open' WHERE id = ?").run(task.id)).toThrow(/final/);
+    const other = await newTask();
+    expect(() => sqlite.prepare("UPDATE tasks SET state = 'stolen' WHERE id = ?").run(other.id)).toThrow(/CHECK/);
+    expect(() => sqlite.prepare("UPDATE tasks SET attempts_used = 99 WHERE id = ?").run(other.id)).toThrow(/CHECK/);
+  });
+
+  it("detects a change between our read and our write as a conflict (compare-and-set)", async () => {
+    const task = await newTask();
+    // A wrapper that lets another writer move the task to 'open' right after we read it as 'draft'.
+    let raced = false;
+    const racing: Db = {
+      prepare(sql: string) {
+        const inner = db.prepare(sql);
+        if (!sql.startsWith("SELECT * FROM tasks")) return inner;
+        const wrapped = {
+          bind: (...values: unknown[]) => {
+            inner.bind(...values);
+            return wrapped;
+          },
+          first: async <T>() => {
+            const row = await inner.first<T>();
+            if (!raced) {
+              raced = true;
+              sqlite.prepare("UPDATE tasks SET state = 'cancelled', updated_at = updated_at + 1 WHERE id = ?").run(task.id);
+            }
+            return row;
+          },
+          all: inner.all.bind(inner),
+          run: inner.run.bind(inner),
+        };
+        return wrapped;
+      },
+    };
+    await expect(applyEvent(racing, task.id, "publish")).rejects.toThrow(ConflictError);
+    expect((await getTask(db, task.id))!.agreement_id).toBeNull(); // our write did not land
+  });
+});
+
+describe("boxes", () => {
+  it("stores sealed boxes per task, kind and recipient", async () => {
+    const task = await newTask();
+    await addBox(db, { id: "h1", task_id: task.id, kind: "terms", attempt: null, recipient: "arbiterkey", body: "{}" });
+    await addBox(db, { id: "h2", task_id: task.id, kind: "terms", attempt: null, recipient: "requesterkey", body: "{}" });
+    expect((await boxesOf(db, task.id, "terms")).map((b) => b.id)).toEqual(["h1", "h2"]);
+    expect((await boxesOf(db, task.id, "terms", "requesterkey")).map((b) => b.id)).toEqual(["h2"]);
+    await expect(addBox(db, { id: "h1", task_id: task.id, kind: "terms", attempt: null, recipient: "x", body: "{}" })).rejects.toThrow();
+  });
+});

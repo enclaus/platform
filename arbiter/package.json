@@ -1,0 +1,16 @@
+{
+  "name": "@enclaus/arbiter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The arbiter: opens sealed tasks and exploits, runs the check, signs the verdict. SIMULATED until it runs in an Intel TDX enclave (session 3.8).",
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@enclaus/core": "*",
+    "@enclaus/runner": "*",
+    "viem": "2.58.8",
+    "@enclaus/escrow": "*"
+  }
+}

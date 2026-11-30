@@ -1,0 +1,55 @@
+"use client";
+// The app's frame: sidebar on desktop, top bar + tab bar on phones (from the approved prototype).
+import Link from "next/link";
+import { BrandMark } from "@/components/BrandMark";
+import { usePathname } from "next/navigation";
+
+type NavItem = { href: string; label: string; tab?: string } | { group: string };
+
+const NAV: NavItem[] = [
+  { group: "Requester" },
+  { href: "/app", label: "Dashboard", tab: "Home" },
+  { href: "/app/post", label: "Post a task", tab: "Post" },
+  { href: "/app/tasks", label: "My tasks", tab: "Tasks" },
+  { group: "Worker" },
+  { href: "/app/work", label: "Open work", tab: "Work" },
+  { group: "Trust" },
+  { href: "/app/workers", label: "Workers" },
+  { href: "/app/reputation", label: "Reputation" },
+  { href: "/app/arbiter", label: "Arbiter" },
+];
+
+const isActive = (pathname: string, href: string) => (href === "/app" ? pathname === "/app" : pathname.startsWith(href));
+
+export function AppShell({ children, wallet }: { children: React.ReactNode; wallet: React.ReactNode }) {
+  const pathname = usePathname();
+  return (
+    <>
+      <div className="shell">
+        <aside className="sidebar">
+          <Link className="wordmark" href="/" aria-label="Enclaus home"><BrandMark /><span>Enclaus</span></Link>
+          <nav className="side-nav" aria-label="App">
+            {NAV.map((item) =>
+              "group" in item ? (
+                <span key={item.group} className="group">{item.group}</span>
+              ) : (
+                <Link key={item.href} href={item.href} aria-current={isActive(pathname, item.href) ? "page" : undefined}>
+                  {item.label}
+                </Link>
+              ),
+            )}
+          </nav>
+          {wallet}
+        </aside>
+        <main className="main">{children}</main>
+      </div>
+      <nav className="tabbar" aria-label="App">
+        {NAV.filter((item): item is { href: string; label: string; tab: string } => "tab" in item && Boolean(item.tab)).map((item) => (
+          <Link key={item.href} href={item.href} aria-current={isActive(pathname, item.href) ? "page" : undefined}>
+            {item.tab}
+          </Link>
+        ))}
+      </nav>
+    </>
+  );
+}

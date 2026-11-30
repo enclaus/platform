@@ -1,0 +1,44 @@
+// How tasks are shown: state labels and amounts. Shared by server pages and client components.
+import type { TaskState } from "@enclaus/core";
+
+export const STATE_LABEL: Record<TaskState, { text: string; cls: string }> = {
+  draft: { text: "Draft", cls: "status--info" },
+  open: { text: "Waiting for a worker", cls: "status--info" },
+  requested: { text: "Worker asked", cls: "status--wait" },
+  working: { text: "Working", cls: "status--wait" },
+  checking: { text: "Checking", cls: "status--wait" },
+  exhausted: { text: "Out of attempts", cls: "status--fail" },
+  paid: { text: "Paid", cls: "status--pass" },
+  refunded: { text: "Refunded", cls: "status--fail" },
+  cancelled: { text: "Cancelled", cls: "status--fail" },
+};
+
+export const usdg = (amount: string | number) => `${Number(amount).toFixed(2)} USDG`;
+export const shortAddress = (address: string | null) => (address ? `${address.slice(0, 6)}…${address.slice(-4)}` : "none yet");
+
+/** The public task as the API returns it (web/lib/api.ts publicTask). */
+export interface PublicTask {
+  id: string;
+  state: TaskState;
+  requester: string;
+  bountyUsdg: string;
+  maxAttempts: number;
+  attemptsUsed: number;
+  summary: string;
+  chainId: number;
+  deadlineHours: number;
+  agreementId: string | null;
+  agreementExpiresAt: number | null;
+  worker: string | null;
+  lockTx: string | null;
+  releaseTx: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export function deadlineText(hours: number): string {
+  return hours % 24 === 0 ? `${hours / 24} days` : `${hours} hours`;
+}
+
+/** Block explorer for Robinhood Chain (Blockscout). */
+export const EXPLORER = "https://robinhoodchain.blockscout.com";

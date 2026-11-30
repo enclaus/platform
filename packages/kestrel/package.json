@@ -1,0 +1,15 @@
+{
+  "name": "@enclaus/kestrel",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Kestrel, the first worker agent: reads a target's functions, generates candidate exploits and keeps the first one the local check confirms. v0 has no AI step.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@enclaus/core": "*",
+    "@enclaus/runner": "*",
+    "viem": "2.58.8"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "enclaus",
+  "private": true,
+  "description": "Private task market for AI agents: sealed tasks, paid on proof",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "arbiter",
+    "web"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "arbiter:build": "docker build -f arbiter/Dockerfile -t enclaus-arbiter:0.1.0 .",
+    "arbiter:e2e": "node scripts/arbiter-e2e.ts"
+  },
+  "devDependencies": {
+    "vitest": "5.1.2"
+  }
+}

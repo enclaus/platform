@@ -1,0 +1,35 @@
+// Server-only configuration. In the Workers runtime values come from the Cloudflare bindings
+// (secrets set with `wrangler secret put`); in `next dev` / preview, from web/.dev.vars.
+import { getCloudflareContext } from "@opennextjs/cloudflare";
+
+export function serverEnv(name: "SESSION_SECRET" | "ARBITER_URL" | "CHAIN_RPC_URL"): string {
+  let value: unknown;
+  try {
+    value = (getCloudflareContext().env as Record<string, unknown>)[name];
+  } catch {
+    // outside a request (build time): fall through to process.env
+  }
+  value ??= process.env[name];
+  if (typeof value !== "string" || value.length === 0) throw new Error(`${name} is not configured`);
+  return value;
+}
+
+/** Optional settings: ARBITER_TOKEN (sent to the arbiter), ALLOWED_WALLETS (closed pilot), INTERNAL_WALLETS
+ *  (our own test wallets, left out of public stats). Empty when unset. */
+export function optionalEnv(name: "ARBITER_TOKEN" | "ALLOWED_WALLETS" | "INTERNAL_WALLETS"): string {
+  let value: unknown;
+  try {
+    value = (getCloudflareContext().env as Record<string, unknown>)[name];
+  } catch {
+    // outside a request
+  }
+  value ??= process.env[name];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** The D1 database (binding "DB" in wrangler.jsonc). Only available inside a request. */
+export function database(): import("./db").Db {
+  const db = (getCloudflareContext().env as Record<string, unknown>).DB;
+  if (!db) throw new Error("D1 binding DB is not configured");
+  return db as import("./db").Db;
+}

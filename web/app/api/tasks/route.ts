@@ -1,0 +1,53 @@
+// GET  /api/tasks?view=open|mine|work   lists public task metadata
+// POST /api/tasks                       creates and publishes a sealed task (requester)
+import { NextResponse } from "next/server";
+import { amountUnits } from "@enclaus/escrow";
+import { ApiError, arbiterAttestation, checkBox, publicTask, readJson, requireWallet, route } from "@/lib/api";
+import { addBox, applyEvent, createTask, openTasks, tasksForWorker, tasksOf } from "@/lib/db";
+import { database } from "@/lib/env";
+
+export const GET = route(async (request: Request) => {
+  const view = new URL(request.url).searchParams.get("view") ?? "open";
+  const db = database();
+  if (view === "open") return NextResponse.json({ tasks: (await openTasks(db)).map(publicTask) });
+  const wallet = await requireWallet();
+  if (view === "mine") return NextResponse.json({ tasks: (await tasksOf(db, wallet)).map(publicTask) });
+  if (view === "work") return NextResponse.json({ tasks: (await tasksForWorker(db, wallet)).map(publicTask) });
+  throw new ApiError(400, "view must be open, mine or work");
+});
+
+interface CreateBody {
+  id: string;
+  commitment: string;
+  bountyUsdg: string;
+  maxAttempts: number;
+  deadlineHours: number;
+  summary: string;
+  /** Terms sealed in the browser: one box for the arbiter, one for the requester's own key. */
+  terms: { arbiter: unknown; requester: unknown };
+  requesterKey: string;
+}
+
+export const POST = route(async (request: Request) => {
+  const requester = await requireWallet();
+  const body = await readJson<CreateBody>(request);
+  if (!/^[0-9a-f]{16}$/.test(body.id ?? "")) throw new ApiError(400, "id must be 16 hex characters");
+  if (!/^0x[0-9a-f]{64}$/.test(body.commitment ?? "")) throw new ApiError(400, "commitment must be 32 bytes of hex");
+  amountUnits(String(body.bountyUsdg)); // positive, <= 6 decimals, <= the 50 USDG pilot cap (throws EscrowError -> 422)
+  if (!Number.isInteger(body.maxAttempts) || body.maxAttempts < 1 || body.maxAttempts > 10) throw new ApiError(400, "maxAttempts must be 1 to 10");
+  if (!Number.isInteger(body.deadlineHours) || body.deadlineHours < 24 || body.deadlineHours > 720) throw new ApiError(400, "deadlineHours must be 24 to 720");
+  const summary = String(body.summary ?? "").trim();
+  if (summary.length < 3 || summary.length > 280 || /[<>]/.test(summary)) throw new ApiError(400, "summary must be 3 to 280 characters, no < or >");
+  if (!/^[0-9a-f]{64}$/.test(body.requesterKey ?? "")) throw new ApiError(400, "requesterKey must be a 32-byte hex key");
+
+  const arbiter = await arbiterAttestation();
+  const arbiterBox = await checkBox(body.terms?.arbiter, arbiter.sealingPublicKey, "terms for the arbiter");
+  const requesterBox = await checkBox(body.terms?.requester, body.requesterKey, "terms for the requester");
+
+  const db = database();
+  await createTask(db, { id: body.id, requester, bountyUsdg: String(body.bountyUsdg), maxAttempts: body.maxAttempts, commitment: body.commitment, publicSummary: summary, deadlineHours: body.deadlineHours });
+  await addBox(db, { id: arbiterBox.id, task_id: body.id, kind: "terms", attempt: null, recipient: arbiterBox.box.to, body: JSON.stringify(arbiterBox.box) });
+  await addBox(db, { id: requesterBox.id, task_id: body.id, kind: "terms", attempt: null, recipient: requesterBox.box.to, body: JSON.stringify(requesterBox.box) });
+  const task = await applyEvent(db, body.id, "publish");
+  return NextResponse.json({ task: publicTask(task) }, { status: 201 });
+});
