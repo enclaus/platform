@@ -14,9 +14,10 @@ export function serverEnv(name: "SESSION_SECRET" | "ARBITER_URL" | "CHAIN_RPC_UR
   return value;
 }
 
-/** Optional settings: ARBITER_TOKEN (sent to the arbiter), ALLOWED_WALLETS (closed pilot), INTERNAL_WALLETS
+/** Optional settings: ARBITER_TOKEN (sent to the arbiter), ALLOWED_WALLETS (closed pilot), TOKEN_ADDRESS and
+ *  TOKEN_ACCESS_MIN (token holders may join the pilot), INTERNAL_WALLETS
  *  (our own test wallets, left out of public stats). Empty when unset. */
-export function optionalEnv(name: "ARBITER_TOKEN" | "ALLOWED_WALLETS" | "INTERNAL_WALLETS"): string {
+export function optionalEnv(name: "ARBITER_TOKEN" | "ALLOWED_WALLETS" | "INTERNAL_WALLETS" | "TOKEN_ADDRESS" | "TOKEN_ACCESS_MIN"): string {
   let value: unknown;
   try {
     value = (getCloudflareContext().env as Record<string, unknown>)[name];

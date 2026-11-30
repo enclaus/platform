@@ -3,16 +3,21 @@
 //   GET  /v1                 what this is, the price, the limits (free)
 //   GET  /.well-known/x402   machine-readable description of the paid endpoint (free)
 //   POST /v1/scan            { source, scenarioEth?, condition? } -> Kestrel's search result (paid, x402)
+//                            Forgiving: no Scenario is fine (one is written), no or bad condition is fine
+//                            (the likely ones are checked too), no ETH gets a 10 ETH scenario.
 //
 // Order of work for a scan: check the request (a bad request is never charged), check the queue
-// (a full queue is never charged), check the payment, settle it on chain, then run the search.
+// (a full queue is never charged), check the payment, prepare the scan (compile; a contract that
+// cannot be scanned is never charged), settle the payment on chain, then run the search.
 // One scan at a time: each one compiles and starts local chains, and the host is small.
 // The contract source is kept in memory for the scan only: it is never written to disk by this
 // service or logged. (The runner compiles it in a temporary folder that is deleted afterwards.)
 
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import { type Address, isAddress } from "viem";
 import { type Condition, validateCondition } from "@enclaus/core";
 import type { SearchInput, SearchResult } from "@enclaus/kestrel";
+import { PrepareError, type Prepared, prepareScan } from "./prepare.ts";
 import { type Payment, PaymentError, type PriceConfig, type SettleResult, encodeHeader, parsePaymentHeader, paymentRequired, requirements, verifyOffChain } from "./x402.ts";
 
 export const VERSION = "0.1.0";
@@ -26,6 +31,15 @@ export interface ServiceOptions {
   search: (input: SearchInput) => Promise<SearchResult>;
   settle: (payment: Payment) => Promise<SettleResult>;
   relayer: string;
+  /**
+   * Holder discount (off when unset): a payer holding enough of the Enclaus token pays `price`
+   * instead of the full price. The caller may name its paying wallet up front (header X-Payer or
+   * ?payer=) to get the lower price offer; the payment is accepted at that price only if the wallet
+   * that actually signed it holds enough, so naming someone else's wallet gains nothing.
+   */
+  discount?: { price: bigint; minTokens: string; tokenSymbol: string; isHolder: (wallet: Address) => Promise<boolean> };
+  /** Test seam: turns the request into what Kestrel scans (default: prepareScan, which compiles). */
+  prepare?: (request: ScanRequest) => Promise<Prepared>;
   maxCandidates?: number;
   timeBudgetMs?: number;
   now?: () => bigint;
@@ -33,8 +47,9 @@ export interface ServiceOptions {
 
 export interface ScanRequest {
   source: string;
-  scenarioEth: string;
-  condition: Condition;
+  scenarioEth?: string;
+  /** The caller's idea of "broken"; null when missing or malformed (then the likely ones are used). */
+  condition: Condition | null;
 }
 
 class HttpError extends Error {
@@ -45,23 +60,27 @@ class HttpError extends Error {
   }
 }
 
-const DEFAULT_CONDITION: Condition = { template: "funds-leave", asset: { kind: "eth" } };
-
-/** Checks a scan request without charging anything. */
+/** Checks a scan request without charging anything. Forgiving about everything but the source. */
 export function parseScanRequest(body: unknown): ScanRequest {
-  const input = (body ?? {}) as { source?: unknown; scenarioEth?: unknown; condition?: unknown };
-  if (typeof input.source !== "string" || input.source.trim().length === 0) throw new HttpError(400, "source is required: one Solidity file with a contract named Scenario");
-  if (input.source.length > 100_000) throw new HttpError(413, "source is limited to 100,000 characters");
-  if (!/\bcontract\s+Scenario\b/.test(input.source)) throw new HttpError(400, "source must define contract Scenario with function target() returning the contract to attack (see the docs)");
-  const scenarioEth = input.scenarioEth === undefined ? "0" : String(input.scenarioEth);
-  if (!/^\d{1,4}(\.\d{1,18})?$/.test(scenarioEth) || Number(scenarioEth) > 1000) throw new HttpError(400, "scenarioEth must be a decimal ETH amount up to 1000");
-  const condition = (input.condition ?? DEFAULT_CONDITION) as Condition;
+  const input = (body ?? {}) as Record<string, unknown>;
+  // Agents name the field differently; accept the obvious aliases.
+  const raw = [input.source, input.code, input.contract, input.solidity].find((value) => typeof value === "string" && value.trim().length > 0);
+  if (typeof raw !== "string") throw new HttpError(400, "source is required: the Solidity code to scan (one file)");
+  if (raw.length > 100_000) throw new HttpError(413, "source is limited to 100,000 characters");
+  if (!/\bcontract\s+[A-Za-z_]/.test(raw)) throw new HttpError(400, "source must contain at least one Solidity contract");
+  const eth = input.scenarioEth === undefined || input.scenarioEth === null ? undefined : String(input.scenarioEth);
+  const scenarioEth = eth !== undefined && /^\d{1,4}(\.\d{1,18})?$/.test(eth) && Number(eth) <= 1000 ? eth : undefined;
+  let condition: Condition | null = null;
   try {
-    validateCondition(condition);
-  } catch (error) {
-    throw new HttpError(400, `invalid condition: ${(error as Error).message}`);
+    const given = (typeof input.condition === "string" ? JSON.parse(input.condition) : input.condition) as Condition | undefined;
+    if (given) {
+      validateCondition(given);
+      condition = given;
+    }
+  } catch {
+    condition = null; // a malformed condition is replaced by the likely ones, not refused
   }
-  return { source: input.source, scenarioEth, condition };
+  return { source: raw, scenarioEth, condition };
 }
 
 export function createScanService(options: ServiceOptions): Server {
@@ -71,6 +90,11 @@ export function createScanService(options: ServiceOptions): Server {
   const scanUrl = `${options.publicUrl.replace(/\/$/, "")}/v1/scan`;
   const description = "Kestrel exploit scan: tries up to 40 candidate exploits against your Scenario contract and returns the first one that makes the condition true, checked twice on fresh chains.";
   const req402 = requirements(options.price, scanUrl, description);
+  const discountPrice = options.discount ? { ...options.price, amount: options.discount.price } : null;
+  const req402Discount = discountPrice ? requirements(discountPrice, scanUrl, `${description} Holder price.`) : null;
+  /** The holder price applies only to a wallet that holds enough tokens; any failure to check means full price. */
+  const holds = async (wallet: string | undefined) =>
+    Boolean(options.discount && wallet && isAddress(wallet) && (await options.discount.isHolder(wallet as Address).catch(() => false)));
   let queue: Promise<unknown> = Promise.resolve();
   let waiting = 0;
 
@@ -82,12 +106,24 @@ export function createScanService(options: ServiceOptions): Server {
     payment: "x402 exact scheme (EIP-3009 transferWithAuthorization), settled by this server. Charged per scan, found or not.",
     limits: { sourceCharacters: 100_000, candidates: maxCandidates, timeBudgetSeconds: timeBudgetMs / 1000, concurrent: 1, waiting: MAX_WAITING },
     privacy: "The source is used in memory for the scan and never stored or logged. Scans run on our server, not in an enclave.",
+    holderDiscount: options.discount
+      ? { amount: options.discount.price.toString(), minTokens: options.discount.minTokens, token: options.discount.tokenSymbol, how: "Send header X-Payer: <your paying wallet> (or ?payer=) to get the holder price offer." }
+      : null,
     docs: "https://enclaus.dev/docs/scan-api",
     relayer: options.relayer,
   });
 
-  async function scan(request: ScanRequest) {
-    const result = await options.search({ source: request.source, scenarioEth: request.scenarioEth, condition: request.condition, maxCandidates, timeBudgetMs });
+  const prepare = options.prepare ?? prepareScan;
+
+  async function scan(prepared: Prepared) {
+    const result = await options.search({
+      source: prepared.source,
+      scenarioEth: prepared.scenarioEth,
+      condition: prepared.conditions[0],
+      conditions: prepared.conditions,
+      maxCandidates,
+      timeBudgetMs,
+    });
     return {
       found: result.found,
       exploitSource: result.exploitSource ?? null,
@@ -95,7 +131,11 @@ export function createScanService(options: ServiceOptions): Server {
       tried: result.tried,
       durationMs: result.durationMs,
       reason: result.reason ?? null,
-      condition: request.condition,
+      // What the exploit broke (when found), and everything that was checked.
+      condition: result.condition ?? null,
+      conditionsChecked: prepared.conditions,
+      scenarioEth: prepared.scenarioEth,
+      notes: prepared.notes,
       functionsSeen: result.surface.map((fn) => `${fn.contract}.${fn.signature}`),
     };
   }
@@ -116,16 +156,29 @@ export function createScanService(options: ServiceOptions): Server {
 
       const header = header1(req, "payment-signature") ?? header1(req, "x-payment");
       if (!header) {
-        res.setHeader("PAYMENT-REQUIRED", encodeHeader(paymentRequired(req402)));
-        return send(res, 402, paymentRequired(req402, "payment required"));
+        const hint = header1(req, "x-payer") ?? new URL(req.url ?? "/", "http://x").searchParams.get("payer") ?? undefined;
+        const offer = req402Discount && (await holds(hint)) ? req402Discount : req402;
+        res.setHeader("PAYMENT-REQUIRED", encodeHeader(paymentRequired(offer)));
+        return send(res, 402, paymentRequired(offer, "payment required"));
       }
       const payment = parsePaymentHeader(header);
-      await verifyOffChain(payment, options.price, now());
+      // Full price for everyone; the holder price only if the wallet that signed holds enough tokens.
+      const underFull = payment.authorization.value < options.price.amount;
+      const effective = underFull && discountPrice && (await holds(payment.authorization.from)) ? discountPrice : options.price;
+      await verifyOffChain(payment, effective, now());
 
       waiting++;
       const job = queue.then(async () => {
+        // Prepare first: a contract that cannot be scanned is refused before any money moves.
+        let prepared: Prepared;
+        try {
+          prepared = await prepare(request);
+        } catch (error) {
+          if (error instanceof PrepareError) throw new HttpError(400, `${error.message} (nothing was charged)`);
+          throw error;
+        }
         const settled = await options.settle(payment);
-        return { settled, result: await scan(request) };
+        return { settled, result: await scan(prepared) };
       });
       queue = job.catch(() => undefined);
       try {

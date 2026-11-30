@@ -21,19 +21,22 @@ A bad request or a busy queue is refused before any payment is asked for. Paymen
 
 ## Request
 
-`POST /v1/scan` with JSON:
+`POST /v1/scan` with JSON. Only the code is required; everything else is filled in for you.
 
 ```json
 {
-  "source": "<one Solidity file with contract Scenario and target()>",
-  "scenarioEth": "5",
+  "source": "<Solidity code, one file>",
+  "scenarioEth": "10",
   "condition": { "template": "funds-leave", "asset": { "kind": "eth" } }
 }
 ```
 
-- `source` follows the same rules as a task: a contract named `Scenario` whose `target()` returns the contract to attack. See [Writing a task](/docs/tasks).
-- `scenarioEth` is optional (default `"0"`).
-- `condition` is optional (default: funds leave, in ETH). Any of the three templates works.
+- `source`: the code to scan. `code`, `contract` and `solidity` are accepted as the same field.
+- **No `Scenario` contract needed.** If the code has none, the API writes one: it deploys the most likely target with simple constructor values, wires in the contracts it depends on, mints tokens where it can and funds it with ETH. If you do write a `Scenario` (see [Writing a task](/docs/tasks)), it is used as is.
+- `scenarioEth`: optional, default `"10"`.
+- `condition`: optional. Give one of the three templates to say what "broken" means. With none, or one that is malformed, the API checks the likely ones for this contract together in the same run: ETH leaving, the contract's own token, a token it names, and roles such as `owner()`.
+
+A request without code is refused before any payment is asked for. Code that does not compile, or has no contract that can be deployed, is refused with a 400 before the payment is collected: nothing is charged.
 
 ## Paying with x402
 
@@ -49,6 +52,10 @@ Any x402 client library for EVM chains does steps 2 and 3 for you.
 {
   "found": true,
   "exploitSource": "// SPDX-License-Identifier: MIT ... contract Exploit { ... }",
+  "condition": { "template": "funds-leave", "asset": { "kind": "erc20" } },
+  "conditionsChecked": [{ "template": "funds-leave", "asset": { "kind": "eth" } }, { "template": "funds-leave", "asset": { "kind": "erc20" } }],
+  "scenarioEth": "10",
+  "notes": ["No Scenario contract was given: one was written that deploys Points."],
   "profile": "address=self amount=ether value=ether repeat=1",
   "tried": 1,
   "durationMs": 2600,
@@ -58,7 +65,9 @@ Any x402 client library for EVM chains does steps 2 and 3 for you.
 }
 ```
 
-The `PAYMENT-RESPONSE` header carries the same `payment` object. `found: false` comes with a `reason`, for example "no candidate made the condition true".
+- `condition`: what broke, when something did. `conditionsChecked`: every condition that was tried.
+- `notes`: what the API added to your request, in plain words.
+- The `PAYMENT-RESPONSE` header carries the same `payment` object. `found: false` comes with a `reason`, for example "no candidate made the condition true".
 
 ## Limits
 

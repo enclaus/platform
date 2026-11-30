@@ -6,7 +6,7 @@ import { type Address, isAddressEqual } from "viem";
 import { IllegalTransitionError, type SealedBox, boxHash } from "@enclaus/core";
 import { EscrowError } from "@enclaus/escrow";
 import { ConflictError, type TaskRow } from "./db";
-import { isAllowed, PILOT_MESSAGE } from "./access";
+import { checkAccess } from "./access";
 import { optionalEnv, serverEnv } from "./env";
 import { currentWallet } from "./session";
 
@@ -37,7 +37,8 @@ export function route<A extends unknown[]>(handler: (...args: A) => Promise<Resp
 export async function requireWallet(): Promise<Address> {
   const wallet = await currentWallet();
   if (!wallet) throw new ApiError(401, "sign in with your wallet first");
-  if (!isAllowed(wallet)) throw new ApiError(403, PILOT_MESSAGE);
+  const access = await checkAccess(wallet);
+  if (!access.allowed) throw new ApiError(403, access.message);
   return wallet;
 }
 

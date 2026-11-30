@@ -48,6 +48,17 @@ export interface RunResult {
 }
 
 export async function executeRun(target: TargetSpec, exploit: Artifact, condition: Condition): Promise<RunResult> {
+  const [result] = await executeRunMulti(target, exploit, [condition], true);
+  return result!;
+}
+
+/**
+ * One run that reads several conditions before and after the same exploit transaction. With
+ * `strict`, a condition that cannot be read (e.g. its view does not exist) fails the run, as a
+ * single check always has; otherwise that condition's result is null and the others still count.
+ * The exploit runs once either way, so trying more conditions costs no extra run.
+ */
+export async function executeRunMulti(target: TargetSpec, exploit: Artifact, conditions: Condition[], strict = false): Promise<(RunResult | null)[]> {
   const chain = await startChain({
     chainId: ROBINHOOD_CHAIN_ID,
     timestamp: FIXED_TIMESTAMP,
@@ -81,9 +92,16 @@ export async function executeRun(target: TargetSpec, exploit: Artifact, conditio
     const exploitAddress = await deploy(publicClient, attacker, exploit, 0n);
     await testClient.setBalance({ address: exploitAddress, value: EXPLOIT_FLOAT });
 
-    // 3. Condition before, run, condition after.
-    const before = await readCondition(publicClient, condition, targetAddress, exploitAddress);
-    const validStart = isValidStartingState(condition, before, exploitAddress);
+    // 3. Conditions before, run, conditions after.
+    const read = async (condition: Condition): Promise<ConditionReading | null> => {
+      try {
+        return await readCondition(publicClient, condition, targetAddress, exploitAddress);
+      } catch (error) {
+        if (strict) throw error;
+        return null;
+      }
+    };
+    const before = await Promise.all(conditions.map(read));
     const hash = await attacker.writeContract({
       address: exploitAddress,
       abi: parseAbi(["function run(address target)"]),
@@ -92,20 +110,26 @@ export async function executeRun(target: TargetSpec, exploit: Artifact, conditio
       gas: RUN_GAS,
     });
     const receipt = await publicClient.waitForTransactionReceipt({ hash });
-    const after = await readCondition(publicClient, condition, targetAddress, exploitAddress);
+    const after = await Promise.all(conditions.map(read));
     const exploitStatus = receipt.status === "success" ? "success" : "reverted";
 
-    return {
-      validStart,
-      exploitStatus,
-      // A reverted exploit changed nothing on chain, so it cannot make the condition true.
-      conditionTrue: validStart && exploitStatus === "success" && isConditionTrue(condition, before, after, exploitAddress),
-      target: targetAddress,
-      exploit: exploitAddress,
-      before,
-      after,
-      gasUsed: receipt.gasUsed,
-    };
+    return conditions.map((condition, i) => {
+      const start = before[i];
+      const end = after[i];
+      if (!start || !end) return null;
+      const validStart = isValidStartingState(condition, start, exploitAddress);
+      return {
+        validStart,
+        exploitStatus,
+        // A reverted exploit changed nothing on chain, so it cannot make the condition true.
+        conditionTrue: validStart && exploitStatus === "success" && isConditionTrue(condition, start, end, exploitAddress),
+        target: targetAddress,
+        exploit: exploitAddress,
+        before: start,
+        after: end,
+        gasUsed: receipt.gasUsed,
+      };
+    });
   } finally {
     await chain.stop();
   }

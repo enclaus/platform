@@ -3,7 +3,7 @@
 // a hit here is a hit there.
 
 import type { Condition } from "@enclaus/core";
-import { type Verdict, checkTask } from "@enclaus/runner";
+import { type Verdict, checkTask, checkTaskAny } from "@enclaus/runner";
 import { type Profile, generateExploit, profileLabel } from "./generate.ts";
 import { type TargetFunction, attackSurface } from "./surface.ts";
 
@@ -11,6 +11,11 @@ export interface SearchInput {
   source: string;
   scenarioEth: string;
   condition: Condition;
+  /**
+   * Optional: several conditions, checked together around each candidate (the condition above is
+   * ignored then). For callers that do not know exactly what "broken" means for this contract.
+   */
+  conditions?: Condition[];
   /** Stop after this many candidates (default 40). */
   maxCandidates?: number;
   /** Stop after this long (default 10 minutes). */
@@ -27,6 +32,8 @@ export interface SearchResult {
   surface: TargetFunction[];
   /** Why the search ended without a hit, when it did. */
   reason?: string;
+  /** The condition the exploit made true. */
+  condition?: Condition;
 }
 
 /** Candidate profiles in the order they are tried. Plain calls first, re-entry last. */
@@ -58,11 +65,14 @@ export async function searchExploit(input: SearchInput): Promise<SearchResult> {
   for (const profile of candidateProfiles(surface).slice(0, maxCandidates)) {
     if (Date.now() - started > budget) return { found: false, tried, durationMs: Date.now() - started, surface, reason: "time budget used up" };
     const exploitSource = generateExploit(surface, profile);
-    const verdict = await checkTask({ target: { kind: "source", source: input.source, scenarioEth: input.scenarioEth }, condition: input.condition, exploitSource });
+    const target = { kind: "source" as const, source: input.source, scenarioEth: input.scenarioEth };
+    const verdict = input.conditions?.length
+      ? await checkTaskAny({ target, conditions: input.conditions, exploitSource })
+      : { ...(await checkTask({ target, condition: input.condition, exploitSource })), condition: input.condition };
     tried++;
     input.onTry?.(tried, profileLabel(profile), verdict.outcome);
     if (verdict.outcome === "condition-true") {
-      return { found: true, exploitSource, profile: profileLabel(profile), tried, durationMs: Date.now() - started, surface };
+      return { found: true, exploitSource, profile: profileLabel(profile), tried, durationMs: Date.now() - started, surface, condition: verdict.condition ?? input.condition };
     }
     // A broken task stays broken whatever we try.
     if (verdict.outcome === "invalid-task") return { found: false, tried, durationMs: Date.now() - started, surface, reason: verdict.message };

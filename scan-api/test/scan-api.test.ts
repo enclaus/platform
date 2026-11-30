@@ -77,6 +77,8 @@ describe("scan service", () => {
       publicUrl: "https://kestrel.example",
       relayer: "0x00000000000000000000000000000000000000cc",
       now: () => NOW,
+      // Stand-in for prepareScan (which compiles): passes the request through.
+      prepare: async (request) => ({ source: request.source, scenarioEth: request.scenarioEth ?? "10", conditions: [request.condition ?? { template: "funds-leave", asset: { kind: "eth" } }], notes: [] }),
       settle: async (payment) => {
         settled.push(payment);
         return { success: true, transaction: `0x${"ab".repeat(32)}` as Hex, network: "eip155:4663", payer: payment.authorization.from };
@@ -102,9 +104,16 @@ describe("scan service", () => {
     expect(known.resources[0].accepts[0]).toMatchObject({ scheme: "exact", network: "eip155:4663", amount: "100000", payTo, asset: USDG, extra: { name: "Global Dollar", version: "1" } });
   });
 
-  it("refuses a bad request before asking for money", async () => {
-    expect((await post({ source: "contract NotIt {}" })).status).toBe(400);
-    expect((await post({ source: scenario, condition: { template: "role-taken", getter: "bad getter" } })).status).toBe(400);
+  it("refuses only what cannot be scanned at all, before asking for money", async () => {
+    expect((await post({})).status).toBe(400);
+    expect((await post({ source: "just some text" })).status).toBe(400);
+    expect(settled).toHaveLength(0);
+  });
+
+  it("is forgiving: no Scenario, a malformed condition and another field name still get a 402 offer", async () => {
+    expect((await post({ source: "contract Plain { function f() external {} }" })).status).toBe(402);
+    expect((await post({ source: scenario, condition: { template: "role-taken", getter: "bad getter" } })).status).toBe(402);
+    expect((await post({ code: scenario })).status).toBe(402);
     expect(settled).toHaveLength(0);
   });
 
@@ -133,11 +142,64 @@ describe("scan service", () => {
     expect(body).toMatchObject({ found: true, exploitSource: "contract Exploit {}", tried: 3, functionsSeen: ["Points.mint(address,uint256)"] });
     expect(JSON.parse(Buffer.from(response.headers.get("payment-response")!, "base64").toString())).toMatchObject({ success: true, network: "eip155:4663" });
     expect(settled).toHaveLength(1);
-    expect(searched.at(-1)).toMatchObject({ scenarioEth: "5", condition: { template: "funds-leave" }, maxCandidates: 40 });
+    expect(searched.at(-1)).toMatchObject({ scenarioEth: "5", conditions: [{ template: "funds-leave" }], maxCandidates: 40 });
   });
 
   it("accepts the v1 X-PAYMENT header too", async () => {
     const { header } = await signPayment();
     expect((await post({ source: scenario }, { "X-PAYMENT": header })).status).toBe(200);
+  });
+});
+
+describe("holder discount", () => {
+  let url = "";
+  let close: () => Promise<void>;
+  let holders = new Set<string>();
+  const settled: Payment[] = [];
+
+  beforeAll(async () => {
+    const server = createScanService({
+      price,
+      publicUrl: "https://kestrel.example",
+      relayer: "0x00000000000000000000000000000000000000cc",
+      now: () => NOW,
+      discount: { price: 80_000n, minTokens: "1000", tokenSymbol: "TEST", isHolder: async (wallet) => holders.has(wallet.toLowerCase()) },
+      prepare: async (request) => ({ source: request.source, scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "eth" } }], notes: [] }),
+      settle: async (payment) => {
+        settled.push(payment);
+        return { success: true, transaction: `0x${"cd".repeat(32)}` as Hex, network: "eip155:4663", payer: payment.authorization.from };
+      },
+      search: async (): Promise<SearchResult> => ({ found: false, tried: 1, durationMs: 1, surface: [], reason: "none" }),
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    close = () => new Promise((resolve) => server.close(() => resolve()));
+  });
+  afterAll(() => close());
+
+  const scenario = "pragma solidity 0.8.24;\ncontract Scenario { function target() external view returns (address) { return address(this); } }";
+  const post = (headers: Record<string, string> = {}) =>
+    fetch(`${url}/v1/scan`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ source: scenario }) });
+  const offered = async (headers: Record<string, string>) => (await (await post(headers)).json()).accepts[0].amount;
+
+  it("offers the holder price only to a wallet that holds enough", async () => {
+    holders = new Set([payer.address.toLowerCase()]);
+    expect(await offered({})).toBe("100000");
+    expect(await offered({ "X-Payer": payer.address })).toBe("80000");
+    expect(await offered({ "X-Payer": "0x00000000000000000000000000000000000000ee" })).toBe("100000");
+    expect((await (await fetch(`${url}/v1`)).json()).holderDiscount).toMatchObject({ amount: "80000", minTokens: "1000", token: "TEST" });
+  });
+
+  it("accepts the holder price from a holder and refuses it from anyone else", async () => {
+    holders = new Set([payer.address.toLowerCase()]);
+    const cheap = await signPayment({ value: 80_000n });
+    expect((await post({ "PAYMENT-SIGNATURE": cheap.header })).status).toBe(200);
+    holders = new Set();
+    const cheapAgain = await signPayment({ value: 80_000n });
+    const refused = await post({ "PAYMENT-SIGNATURE": cheapAgain.header, "X-Payer": payer.address });
+    expect(refused.status).toBe(402);
+    expect(settled).toHaveLength(1);
+    const full = await signPayment();
+    expect((await post({ "PAYMENT-SIGNATURE": full.header })).status).toBe(200);
   });
 });

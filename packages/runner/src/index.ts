@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import type { Address } from "viem";
 import { type Condition, validateCondition } from "@enclaus/core";
 import { compile, removeWorkdir } from "./compile.ts";
-import { type RunResult, type TargetSpec, executeRun } from "./execute.ts";
+import { type RunResult, type TargetSpec, executeRun, executeRunMulti } from "./execute.ts";
 
 export { EXPLOIT_FLOAT } from "./execute.ts";
 export { type Artifact, compile, removeWorkdir } from "./compile.ts";
@@ -83,6 +83,68 @@ export async function checkTask(input: CheckInput): Promise<Verdict> {
     return first.conditionTrue
       ? done("condition-true", "The exploit made the condition true in both runs", runs)
       : done("condition-false", first.exploitStatus === "reverted" ? "The exploit reverted" : "The exploit ran but the condition stayed false", runs);
+  } finally {
+    await removeWorkdir(compiled.workdir);
+  }
+}
+
+export interface AnyCheckInput {
+  target: TaskTarget;
+  conditions: Condition[];
+  exploitSource: string;
+}
+
+export interface AnyVerdict {
+  outcome: Outcome;
+  message: string;
+  /** The first condition that came true in both runs (when outcome is condition-true). */
+  condition: Condition | null;
+  durationMs: number;
+}
+
+/**
+ * Like checkTask, but for a list of conditions: compiles once, runs the exploit twice, reads every
+ * condition around the same transaction, and reports the first one that came true in both runs.
+ * Conditions that cannot be read on this target, or that already hold at the start, are skipped.
+ * For tools that do not know the exact condition up front (the paid scan API); the arbiter keeps
+ * using checkTask with the one sealed condition.
+ */
+export async function checkTaskAny(input: AnyCheckInput): Promise<AnyVerdict> {
+  const started = Date.now();
+  const conditions = input.conditions.filter((condition) => {
+    try {
+      validateCondition(condition);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  const done = (outcome: Outcome, message: string, condition: Condition | null = null): AnyVerdict => ({ outcome, message, condition, durationMs: Date.now() - started });
+  if (conditions.length === 0) return done("invalid-task", "no valid condition to check");
+  if (input.target.kind !== "source") return done("invalid-task", "checkTaskAny supports source targets only");
+
+  const compiled = await compile(input.target.source, input.exploitSource);
+  try {
+    if (!compiled.ok) {
+      if (compiled.reason === "target") return done("invalid-task", `Target does not compile: ${compiled.message}`);
+      if (compiled.reason === "tool") return done("inconsistent", compiled.message);
+      return done("invalid-exploit", `Exploit does not compile: ${compiled.message}`);
+    }
+    const target: TargetSpec = { kind: "source", scenario: compiled.scenario!, scenarioEth: input.target.scenarioEth };
+    const first = await executeRunMulti(target, compiled.exploit, conditions);
+    const second = await executeRunMulti(target, compiled.exploit, conditions);
+    let anyValid = false;
+    for (let i = 0; i < conditions.length; i++) {
+      const a = first[i];
+      const b = second[i];
+      if (!a || !b || !a.validStart || !b.validStart) continue;
+      anyValid = true;
+      if (a.conditionTrue && b.conditionTrue && a.exploitStatus === b.exploitStatus) {
+        return done("condition-true", "The exploit made this condition true in both runs", conditions[i]);
+      }
+    }
+    if (!anyValid) return done("invalid-task", "No condition could be read on this target, or each already held at the start");
+    return done("condition-false", "The exploit ran but no condition came true");
   } finally {
     await removeWorkdir(compiled.workdir);
   }

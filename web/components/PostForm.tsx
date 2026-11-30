@@ -10,6 +10,7 @@ import { callApi } from "@/lib/client/api";
 import { unlockKey } from "@/lib/client/keys";
 import { errorText } from "@/lib/client/wallet";
 import { usdg } from "@/lib/task-view";
+import { Select } from "./Select";
 
 type Template = Condition["template"];
 interface Arbiter {
@@ -153,20 +154,30 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
           <div className="fields">
             <div className="field field--wide">
               <label htmlFor="template">What counts as broken</label>
-              <select id="template" value={template} onChange={(e) => setTemplate(e.target.value as Template)}>
-                <option value="funds-leave">Funds leave: the attacker ends with more than it started with</option>
-                <option value="role-taken">Role taken: a privileged role ends up with the attacker</option>
-                <option value="invariant">Invariant breaks: a rule that held stops holding</option>
-              </select>
+              <Select<Template>
+                id="template"
+                value={template}
+                onChange={setTemplate}
+                options={[
+                  { value: "funds-leave", label: "Funds leave", description: "The attacker ends with more than it started with" },
+                  { value: "role-taken", label: "Role taken", description: "A privileged role ends up with the attacker" },
+                  { value: "invariant", label: "Invariant breaks", description: "A rule that held before stops holding" },
+                ]}
+              />
             </div>
             {template === "funds-leave" ? (
               <>
                 <div className="field">
                   <label htmlFor="asset">Asset</label>
-                  <select id="asset" value={assetKind} onChange={(e) => setAssetKind(e.target.value as "eth" | "erc20")}>
-                    <option value="eth">ETH</option>
-                    <option value="erc20">An ERC-20 token</option>
-                  </select>
+                  <Select<"eth" | "erc20">
+                    id="asset"
+                    value={assetKind}
+                    onChange={setAssetKind}
+                    options={[
+                      { value: "eth", label: "ETH", description: "Native ETH held by the target" },
+                      { value: "erc20", label: "An ERC-20 token", description: "A token at an address you give" },
+                    ]}
+                  />
                 </div>
                 {assetKind === "erc20" ? (
                   <div className="field">
@@ -190,11 +201,16 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
                 </div>
                 <div className="field">
                   <label htmlFor="op">Must stay</label>
-                  <select id="op" value={op} onChange={(e) => setOp(e.target.value as ">=" | "<=" | "==")}>
-                    <option value=">=">greater or equal</option>
-                    <option value="<=">less or equal</option>
-                    <option value="==">equal</option>
-                  </select>
+                  <Select<">=" | "<=" | "==">
+                    id="op"
+                    value={op}
+                    onChange={setOp}
+                    options={[
+                      { value: ">=", label: "Greater or equal" },
+                      { value: "<=", label: "Less or equal" },
+                      { value: "==", label: "Equal" },
+                    ]}
+                  />
                 </div>
                 <div className="field">
                   <label htmlFor="rhs">Right view (uint256)</label>
@@ -221,16 +237,24 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
             </div>
             <div className="field">
               <label htmlFor="attempts">Attempts for the worker</label>
-              <select id="attempts" value={maxAttempts} onChange={(e) => setMaxAttempts(Number(e.target.value))}>
-                {[1, 2, 3, 5, 10].map((n) => <option key={n} value={n}>{n}</option>)}
-              </select>
+              <Select<number>
+                id="attempts"
+                value={maxAttempts}
+                onChange={setMaxAttempts}
+                options={[1, 2, 3, 5, 10].map((n) => ({ value: n, label: String(n), description: n === 1 ? "One try" : `${n} tries` }))}
+              />
             </div>
             <div className="field">
               <label htmlFor="deadline">Deadline after locking</label>
-              <select id="deadline" value={deadlineHours} onChange={(e) => setDeadlineHours(Number(e.target.value))}>
-                <option value={72}>72 hours</option>
-                <option value={168}>7 days</option>
-              </select>
+              <Select<number>
+                id="deadline"
+                value={deadlineHours}
+                onChange={setDeadlineHours}
+                options={[
+                  { value: 72, label: "72 hours", description: "Refund possible after 3 days" },
+                  { value: 168, label: "7 days", description: "Refund possible after a week" },
+                ]}
+              />
             </div>
             <p className="hint field--wide">Pilot limit: up to {MAX_BOUNTY} USDG per task. The escrow contract (Bull) is not audited yet.</p>
           </div>

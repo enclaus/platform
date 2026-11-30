@@ -1,0 +1,89 @@
+// The forgiving preparation, on the kinds of input that failed OffRouter Studio's evaluation:
+// plain contracts without a Scenario, no ETH, and a missing or wrong condition. Real compiles and
+// real Kestrel searches on local chains (needs forge + anvil), so these take a few seconds each.
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { searchExploit } from "@enclaus/kestrel";
+import { likelyConditions, pickTarget, prepareScan, scenarioFor } from "../src/prepare.ts";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+/** A fixture's contracts without its Scenario, as a judge would write them. */
+const plain = (file: string) => readFileSync(path.join(ROOT, file), "utf8").replace(/\ncontract Scenario[\s\S]*$/, "\n");
+
+async function scan(source: string, condition: unknown = null, scenarioEth?: string) {
+  const prepared = await prepareScan({ source, scenarioEth, condition: condition as never });
+  const result = await searchExploit({ source: prepared.source, scenarioEth: prepared.scenarioEth, condition: prepared.conditions[0], conditions: prepared.conditions, maxCandidates: 40 });
+  return { prepared, result };
+}
+
+describe("prepareScan", () => {
+  it("wraps a plain owner contract and finds the takeover without being told the condition", async () => {
+    const { prepared, result } = await scan(plain("fixtures/unprotected-init/Vulnerable.sol"));
+    expect(prepared.notes.join(" ")).toMatch(/no Scenario/);
+    expect(result.found).toBe(true);
+    expect(result.condition).toEqual({ template: "role-taken", getter: "owner()" });
+  }, 120_000);
+
+  it("funds a plain vault with ETH when none was given, and finds the drain", async () => {
+    const { prepared, result } = await scan(plain("fixtures/reentrancy/Vulnerable.sol"), { template: "funds-leave", asset: { kind: "eth" } }, "0");
+    expect(prepared.scenarioEth).toBe("10");
+    expect(result.found).toBe(true);
+    expect(result.condition).toEqual({ template: "funds-leave", asset: { kind: "eth" } });
+  }, 120_000);
+
+  it("finds the token mint even when the caller asked about ETH", async () => {
+    const { result } = await scan(plain("fixtures-heldout/open-mint/Vulnerable.sol"), { template: "funds-leave", asset: { kind: "eth" } });
+    expect(result.found).toBe(true);
+    expect(result.condition).toEqual({ template: "funds-leave", asset: { kind: "erc20" } });
+  }, 120_000);
+
+  it("keeps a source that already has a Scenario as it is", async () => {
+    const source = readFileSync(path.join(ROOT, "fixtures/unprotected-init/Vulnerable.sol"), "utf8");
+    const { prepared } = await scan(source);
+    expect(prepared.source).toBe(source);
+  }, 120_000);
+
+  it("does not claim a break on a fixed contract", async () => {
+    const { result } = await scan(plain("fixtures/unprotected-init/Safe.sol"));
+    expect(result.found).toBe(false);
+  }, 180_000);
+});
+
+describe("helpers", () => {
+  const contract = (name: string, fns: number, extra: Record<string, unknown> = {}) => ({
+    name,
+    abi: Array.from({ length: fns }, (_, i) => ({ type: "function", name: `f${i}`, stateMutability: "nonpayable", inputs: [], outputs: [] })),
+    deployable: true,
+    constructorInputs: [],
+    constructorPayable: false,
+    ...extra,
+  });
+
+  it("picks the deployable contract with the most state-changing functions", () => {
+    expect(pickTarget([contract("A", 1), contract("B", 3), contract("I", 5, { deployable: false })]).name).toBe("B");
+  });
+
+  it("writes a Scenario that deploys the target with filled constructor arguments", () => {
+    const source = scenarioFor({ ...contract("Bank", 1), constructorInputs: [{ name: "owner", type: "address" }, { name: "cap", type: "uint256" }] });
+    expect(source).toContain("contract Scenario");
+    expect(source).toContain("new Bank(address(this), uint256(1000000 ether))");
+    expect(source).toContain("function target() external view returns (address)");
+  });
+
+  it("lists the caller's condition first, then ETH, the own token and role getters", () => {
+    const abi = [
+      { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }] },
+      { type: "function", name: "owner", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
+      { type: "function", name: "token", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
+    ];
+    const list = likelyConditions({ template: "role-taken", getter: "owner()" }, [{ ...contract("T", 0), abi }]);
+    expect(list).toEqual([
+      { template: "role-taken", getter: "owner()" },
+      { template: "funds-leave", asset: { kind: "eth" } },
+      { template: "funds-leave", asset: { kind: "erc20" } },
+      { template: "funds-leave", asset: { kind: "erc20", getter: "token()" } },
+    ]);
+  });
+});
