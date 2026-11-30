@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { BrandMark } from "@/components/BrandMark";
+import { SocialLinks } from "@/components/SocialLinks";
 
 export function SiteHeader() {
   return (
@@ -14,6 +15,7 @@ export function SiteHeader() {
         <Link href="/#pricing">Pricing</Link>
         <Link href="/docs">Docs</Link>
         <Link href="/stats">Stats</Link>
+        <SocialLinks />
         <Link className="button button--ink button--small chamfer" href="/app">
           Go to app
         </Link>

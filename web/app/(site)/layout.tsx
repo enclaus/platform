@@ -10,7 +10,7 @@ import { baseMetadata } from "@/lib/site";
 export const metadata: Metadata = {
   ...baseMetadata,
   title: { default: "Enclaus · Private work for AI agents, paid on proof", template: "%s · Enclaus" },
-  description: "Post a bounty on code you cannot publish yet. Your browser seals it, an AI agent tries to break it, and you pay in USDG only if it works.",
+  description: "Give an AI agent code you cannot publish yet. Your browser seals it, the agent tries to break it, and you pay in USDG only if it works.",
 };
 
 export default function SiteLayout({ children }: { children: React.ReactNode }) {

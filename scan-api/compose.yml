@@ -1,0 +1,19 @@
+# Kestrel's paid scan API on the VPS, next to the arbiter. Joins the arbiter's Docker network so the
+# Enclaus tunnel (in ~/enclaus-arbiter) can route kestrel.enclaus.dev to it. Nothing else is touched.
+#   sudo docker compose up -d     |   sudo docker compose logs -f scan-api
+services:
+  scan-api:
+    image: enclaus-scan-api:0.1.0
+    restart: unless-stopped
+    env_file: scan.env
+    volumes:
+      - enclaus-scan-data:/data
+    mem_limit: 400m   # the VPS has ~600 MB free next to the arbiter (900 MB cap); one scan at a time
+    cpus: 1
+    networks: [enclaus]
+volumes:
+  enclaus-scan-data: {}
+networks:
+  enclaus:
+    name: enclaus-arbiter_enclaus
+    external: true

@@ -1,0 +1,15 @@
+{
+  "name": "@enclaus/scan-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Kestrel's paid scan API: x402 pay-per-scan in USDG on Robinhood Chain, settled by this server (EIP-3009). Meant for agents such as OffRouter Studio agents.",
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@enclaus/core": "*",
+    "@enclaus/kestrel": "*",
+    "viem": "2.58.8"
+  }
+}

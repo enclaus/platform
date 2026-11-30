@@ -248,3 +248,41 @@ export function agreementIdFromReceipt(receipt: TransactionReceipt): bigint {
   }
   throw new EscrowError("no AgreementCreated event in this receipt");
 }
+
+const USDG_TRANSFER = parseAbi(["event Transfer(address indexed from, address indexed to, uint256 value)"]);
+
+/**
+ * Checks a refund on chain: the transaction called refund(agreementId) on Bull's contract, it
+ * succeeded, and its receipt shows the USDG going from Bull back to the payer (Bull emits no refund
+ * event of its own, so the token transfer is the proof). Anyone may send a refund after expiry;
+ * the money always goes to the payer.
+ */
+export function verifyRefund(
+  tx: { to: Address | null; input: Hex },
+  receipt: TransactionReceipt,
+  expected: { agreementId: bigint; payer: Address; amountUsdg: string },
+): void {
+  const fail = (why: string): never => {
+    throw new EscrowError(`not a refund of this task's agreement: ${why}`);
+  };
+  if (receipt.status !== "success") fail("the transaction reverted");
+  if (!tx.to || !isAddressEqual(tx.to, BULL.agreement)) fail("not sent to Bull's agreement contract");
+  let call;
+  try {
+    call = decodeFunctionData({ abi: AGREEMENT_ABI, data: tx.input });
+  } catch {
+    fail("not a Bull call");
+  }
+  if (call!.functionName !== "refund" || (call!.args as readonly [bigint])[0] !== expected.agreementId) fail("not refund of this agreement");
+  const amount = amountUnits(expected.amountUsdg);
+  const paidBack = receipt.logs.some((log) => {
+    if (!isAddressEqual(log.address, USDG)) return false;
+    try {
+      const event = decodeEventLog({ abi: USDG_TRANSFER, data: log.data, topics: log.topics });
+      return isAddressEqual(event.args.from, BULL.agreement) && isAddressEqual(event.args.to, expected.payer) && event.args.value === amount;
+    } catch {
+      return false;
+    }
+  });
+  if (!paidBack) fail("no USDG transfer back to the payer");
+}

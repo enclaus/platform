@@ -21,23 +21,33 @@ interface Arbiter {
 const MAX_BOUNTY = 50;
 const newTaskId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 
-export function PostForm({ wallet }: { wallet: Address | null }) {
+/** Starting values from the link (e.g. the guided test run): only public, non-sealed choices. */
+export interface PostPreset {
+  summary?: string;
+  template?: Template;
+  getter?: string;
+  scenarioEth?: string;
+  bounty?: string;
+  attempts?: number;
+}
+
+export function PostForm({ wallet, preset = {} }: { wallet: Address | null; preset?: PostPreset }) {
   const router = useRouter();
   const [arbiter, setArbiter] = useState<Arbiter | null>(null);
   const [arbiterError, setArbiterError] = useState<string | null>(null);
 
-  const [summary, setSummary] = useState("");
+  const [summary, setSummary] = useState(preset.summary ?? "");
   const [source, setSource] = useState("");
-  const [scenarioEth, setScenarioEth] = useState("0");
-  const [template, setTemplate] = useState<Template>("funds-leave");
+  const [scenarioEth, setScenarioEth] = useState(preset.scenarioEth ?? "0");
+  const [template, setTemplate] = useState<Template>(preset.template ?? "funds-leave");
   const [assetKind, setAssetKind] = useState<"eth" | "erc20">("eth");
   const [tokenAddress, setTokenAddress] = useState("");
-  const [getter, setGetter] = useState("owner()");
+  const [getter, setGetter] = useState(preset.getter ?? "owner()");
   const [lhs, setLhs] = useState("totalAssets()");
   const [op, setOp] = useState<">=" | "<=" | "==">(">=");
   const [rhs, setRhs] = useState("totalSupply()");
-  const [bounty, setBounty] = useState("10");
-  const [maxAttempts, setMaxAttempts] = useState(3);
+  const [bounty, setBounty] = useState(preset.bounty ?? "10");
+  const [maxAttempts, setMaxAttempts] = useState(preset.attempts ?? 3);
   const [deadlineHours, setDeadlineHours] = useState(72);
 
   const [busy, setBusy] = useState<string | null>(null);
@@ -62,6 +72,10 @@ export function PostForm({ wallet }: { wallet: Address | null }) {
     if (!wallet) return setError("Sign in with your wallet first (bottom of the sidebar).");
     if (!arbiter) return setError("The arbiter's key is not loaded yet.");
     if (!bountyOk) return setError(`The bounty must be more than 0 and at most ${MAX_BOUNTY} USDG, with up to 6 decimals.`);
+    // A task nobody can solve would lock the bounty until the deadline: refuse the clear case.
+    if (template === "funds-leave" && assetKind === "eth" && !(Number(scenarioEth) > 0)) {
+      return setError('"Funds leave (ETH)" needs ETH in the scenario: with 0 ETH there is nothing to take, so no worker can ever solve it. Set "ETH sent to Scenario on deploy", or pick another condition.');
+    }
     try {
       setBusy("Unlocking your sealing key in the wallet");
       const key = await unlockKey(wallet);
@@ -200,7 +214,7 @@ export function PostForm({ wallet }: { wallet: Address | null }) {
 
         <section className="block">
           <div className="block__head"><h2>Bounty</h2><span>Paid only on a true condition</span></div>
-          <div className="fields">
+          <div className="fields fields--3">
             <div className="field">
               <label htmlFor="bounty">Bounty (USDG)</label>
               <input id="bounty" className="num" value={bounty} onChange={(e) => setBounty(e.target.value)} inputMode="decimal" aria-invalid={!bountyOk} />

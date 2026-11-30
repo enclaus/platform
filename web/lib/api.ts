@@ -107,6 +107,7 @@ export function publicTask(task: TaskRow) {
     worker: task.worker,
     lockTx: task.lock_tx,
     releaseTx: task.release_tx,
+    refundTx: task.refund_tx,
     createdAt: task.created_at,
     updatedAt: task.updated_at,
   };

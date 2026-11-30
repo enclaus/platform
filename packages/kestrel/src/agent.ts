@@ -125,6 +125,11 @@ export class KestrelAgent {
     return data;
   }
 
+  /** The tasks this agent requested or works on, newest first (as the app lists them). */
+  async workTasks(): Promise<PublicTask[]> {
+    return (await this.api<{ tasks: PublicTask[] }>("/api/tasks?view=work")).tasks;
+  }
+
   /** One pass. Returns what it did, one line per action. */
   async tick(): Promise<string[]> {
     const done: string[] = [];

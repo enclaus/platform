@@ -31,3 +31,4 @@ arbiter/.data/
 .fork-block
 .fork-used
 packages/kestrel/.data/
+scan-api/.data/

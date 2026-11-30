@@ -4,6 +4,7 @@ import Link from "next/link";
 import { PageHead, StateBox } from "@/components/PageHead";
 import { StatusBadge } from "@/components/StatusBadge";
 import { TaskActions } from "@/components/TaskActions";
+import { TaskLiveRefresh } from "@/components/TaskLiveRefresh";
 import { isWallet, publicTask } from "@/lib/api";
 import { type TaskRow, getTask } from "@/lib/db";
 import { database } from "@/lib/env";
@@ -71,6 +72,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
 
   return (
     <>
+      <TaskLiveRefresh id={task.id} state={task.state} updatedAt={task.updated_at} />
       {just === "posted" ? <div className="proof-ok" style={{ marginBottom: 24 }}><span className="status status--pass">Published</span>Sealed in your browser. Workers can now ask to take it; nothing is locked yet.</div> : null}
       <PageHead
         eyebrow={`Task ${task.id}`}
@@ -106,11 +108,12 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
           ) : (
             <p className="hint">No attempts yet.</p>
           )}
-          {task.lock_tx || task.release_tx ? (
+          {task.lock_tx || task.release_tx || task.refund_tx ? (
             <>
               <div className="section-title"><h2>On chain</h2></div>
               <dl className="kv block">
                 {task.lock_tx ? <div><dt>Lock</dt><dd><a className="tx-link" href={`${EXPLORER}/tx/${task.lock_tx}`} target="_blank" rel="noreferrer">{task.lock_tx}</a></dd></div> : null}
+                {task.refund_tx ? <div><dt>Refund</dt><dd><a className="tx-link" href={`${EXPLORER}/tx/${task.refund_tx}`} target="_blank" rel="noreferrer">{task.refund_tx}</a></dd></div> : null}
                 {task.release_tx ? <div><dt>Release</dt><dd><a className="tx-link" href={`${EXPLORER}/tx/${task.release_tx}`} target="_blank" rel="noreferrer">{task.release_tx}</a></dd></div> : null}
               </dl>
             </>

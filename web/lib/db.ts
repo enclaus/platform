@@ -40,6 +40,7 @@ export interface TaskRow {
   lock_tx: string | null;
   winning_attempt: number | null;
   release_tx: string | null;
+  refund_tx: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -111,8 +112,9 @@ export interface EventFields {
   lock_tx?: string;
   winning_attempt?: number;
   release_tx?: string;
+  refund_tx?: string;
 }
-const EVENT_COLUMNS = new Set(["agreement_id", "agreement_expires_at", "worker", "worker_key", "lock_tx", "winning_attempt", "release_tx"]);
+const EVENT_COLUMNS = new Set(["agreement_id", "agreement_expires_at", "worker", "worker_key", "lock_tx", "winning_attempt", "release_tx", "refund_tx"]);
 
 /**
  * Applies a lifecycle event. `extra` sets other columns in the same UPDATE (e.g. worker and

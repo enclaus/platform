@@ -32,6 +32,7 @@ export interface PublicTask {
   worker: string | null;
   lockTx: string | null;
   releaseTx: string | null;
+  refundTx: string | null;
   createdAt: number;
   updatedAt: number;
 }

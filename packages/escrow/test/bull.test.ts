@@ -3,7 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { type Address, type Hex, decodeFunctionData, encodeFunctionData, parseAbi } from "viem";
+import { type Address, type Hex, type TransactionReceipt, decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionData, parseAbi } from "viem";
 import {
   AGREEMENT_ABI,
   BULL,
@@ -18,6 +18,7 @@ import {
   releaseTx,
   verifyBullAgreement,
   verifyCreatedAgreement,
+  verifyRefund,
 } from "../src/index.ts";
 
 const recorded = JSON.parse(readFileSync(new URL("./recorded/create-50usdg.json", import.meta.url), "utf8"));
@@ -144,5 +145,32 @@ describe("verifyCreatedAgreement", () => {
     for (const changed of [{ payer: other }, { payee: other }, { asset: other }, { amount: 49_000_000n }, { termsHash: `0x${"00".repeat(32)}` }]) {
       expect(() => verifyCreatedAgreement({ ...good, ...changed } as typeof good, expected)).toThrow(EscrowError);
     }
+  });
+});
+
+describe("verifyRefund", () => {
+  const payer = "0x1111111111111111111111111111111111111111" as Address;
+  const transfer = parseAbi(["event Transfer(address indexed from, address indexed to, uint256 value)"]);
+  const transferLog = (from: Address, to: Address, value: bigint) => ({
+    address: USDG,
+    topics: encodeEventTopics({ abi: transfer, eventName: "Transfer", args: { from, to } }),
+    data: encodeAbiParameters([{ type: "uint256" }], [value]),
+  });
+  const receipt = (logs: unknown[], status = "success") => ({ status, logs }) as unknown as TransactionReceipt;
+  const tx = { to: BULL.agreement, input: refundTx(23n).data };
+
+  it("accepts refund(id) on Bull that pays the amount back to the payer", () => {
+    expect(() => verifyRefund(tx, receipt([transferLog(BULL.agreement, payer, 1_000_000n)]), { agreementId: 23n, payer, amountUsdg: "1" })).not.toThrow();
+  });
+
+  it("refuses another agreement, another call, a short amount, another payee or a revert", () => {
+    const good = [transferLog(BULL.agreement, payer, 1_000_000n)];
+    const expected = { agreementId: 23n, payer, amountUsdg: "1" };
+    expect(() => verifyRefund({ to: BULL.agreement, input: refundTx(24n).data }, receipt(good), expected)).toThrow(EscrowError);
+    expect(() => verifyRefund({ to: BULL.agreement, input: releaseTx(23n).data }, receipt(good), expected)).toThrow(/not refund/);
+    expect(() => verifyRefund(tx, receipt([transferLog(BULL.agreement, payer, 999_999n)]), expected)).toThrow(/no USDG transfer/);
+    expect(() => verifyRefund(tx, receipt([transferLog(BULL.agreement, BULL.agreement, 1_000_000n)]), expected)).toThrow(/no USDG transfer/);
+    expect(() => verifyRefund(tx, receipt(good, "reverted"), expected)).toThrow(/reverted/);
+    expect(() => verifyRefund({ to: USDG, input: tx.input }, receipt(good), expected)).toThrow(/not sent to Bull/);
   });
 });

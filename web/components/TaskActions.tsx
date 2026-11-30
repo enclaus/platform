@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { Address, Hex } from "viem";
 import { type SealedBox, type TaskTerms, openText, seal } from "@enclaus/core";
+import { refundTx } from "@enclaus/escrow";
 import { callApi, ApiCallError } from "@/lib/client/api";
 import { unlockKey } from "@/lib/client/keys";
 import { errorText, sendOnRobinhood } from "@/lib/client/wallet";
@@ -119,6 +120,23 @@ export function TaskActions({ task, role, wallet, paymentPending }: { task: Publ
       return result.pending ? `Condition true. Payment not sent yet: ${result.pending}` : `Condition true. ${usdg(task.bountyUsdg)} released to your wallet.`;
     });
 
+  const refund = () =>
+    run("Sending the refund", async () => {
+      // Anyone may send refund(id) once the agreement has expired; the USDG always goes back to the requester.
+      const hash = await sendOnRobinhood(wallet!, refundTx(BigInt(task.agreementId!)));
+      setBusy("Waiting for the refund to be mined");
+      for (let i = 0; i < 60; i++) {
+        try {
+          await callApi(`/api/tasks/${task.id}/refund`, { txHash: hash });
+          return `Refunded: ${usdg(task.bountyUsdg)} is back in your wallet.`;
+        } catch (caught) {
+          if (!(caught instanceof ApiCallError && caught.status === 404)) throw caught;
+          await sleep(2000);
+        }
+      }
+      throw new Error(`The refund transaction ${hash} is not mined yet. Reload this page in a minute.`);
+    });
+
   const settle = () =>
     run("Asking the arbiter to release", async () => {
       const result = await callApi<{ pending?: string }>(`/api/tasks/${task.id}/settle`, {});
@@ -146,6 +164,16 @@ export function TaskActions({ task, role, wallet, paymentPending }: { task: Publ
           </>
         ) : null}
         {["draft", "open", "requested"].includes(task.state) ? button("Cancel task", cancel, "button--outline") : null}
+        {["working", "checking", "exhausted"].includes(task.state) && task.agreementExpiresAt && !paymentPending ? (
+          Date.now() / 1000 >= task.agreementExpiresAt ? (
+            <>
+              <p className="hint">The deadline has passed without a payout. Get your {usdg(task.bountyUsdg)} back from the escrow (you pay a little gas).</p>
+              {button(`Refund ${usdg(task.bountyUsdg)}`, refund)}
+            </>
+          ) : (
+            <p className="hint">If no exploit is confirmed by {new Date(task.agreementExpiresAt * 1000).toLocaleString()}, you can take the {usdg(task.bountyUsdg)} back here.</p>
+          )
+        ) : null}
         {button("Read your sealed terms", showTerms, "button--ink")}
         {task.attemptsUsed > 0 ? button("Open verdict details", showVerdicts, "button--ink") : null}
       </>

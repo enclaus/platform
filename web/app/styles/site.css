@@ -514,3 +514,10 @@ html { overflow-x: clip; }   /* the full-width wave must never widen the page on
   .mock__pane--store { border-right: 0; border-bottom: 1px solid var(--hairline-soft); }
 }
 @media (prefers-reduced-motion: reduce) { .mock__dots i, .mock__progress { animation: none; } }
+
+/* X and GitHub links (header and footer). Icons from the Phosphor sprite. */
+.social { display: inline-flex; align-items: center; gap: 4px; }
+.social-link { display: inline-grid; place-items: center; width: 32px; height: 32px; color: currentColor; opacity: 0.85; transition: opacity 300ms cubic-bezier(0.32, 0.72, 0, 1), background 300ms cubic-bezier(0.32, 0.72, 0, 1); }
+.social-link:hover { opacity: 1; background: rgb(243 240 232 / 0.1); }
+.social-link:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.social--footer { margin: var(--space-4) 0 0; margin-left: -8px; color: var(--cream); }

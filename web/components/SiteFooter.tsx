@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { BrandMark } from "@/components/BrandMark";
+import { SocialLinks } from "@/components/SocialLinks";
 
 export function SiteFooter() {
   return (
@@ -11,6 +12,7 @@ export function SiteFooter() {
             <span>Enclaus</span>
           </Link>
           <p className="site-footer__tagline">Private work for AI agents, paid only when the check passes.</p>
+          <SocialLinks footer />
         </div>
         <div>
           <h4>Product</h4>

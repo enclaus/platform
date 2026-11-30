@@ -1,0 +1,143 @@
+// Scan API tests: x402 parsing and verification with real EIP-712 signatures, and the service's
+// order of work (bad requests and full queues are never charged; payment is settled before scanning).
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type Address, type Hex, toHex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import type { SearchInput, SearchResult } from "@enclaus/kestrel";
+import { createScanService } from "../src/service.ts";
+import { CHAIN_ID, type Payment, PaymentError, type PriceConfig, USDG, USDG_DOMAIN, encodeHeader, parsePaymentHeader, verifyOffChain } from "../src/x402.ts";
+
+const payTo: Address = "0x00000000000000000000000000000000000000aa";
+const price: PriceConfig = { amount: 100_000n, payTo, asset: USDG, domain: USDG_DOMAIN, maxTimeoutSeconds: 120 };
+const NOW = 1_800_000_000n;
+const payer = privateKeyToAccount(generatePrivateKey());
+
+async function signPayment(overrides: Partial<{ to: Address; value: bigint; validAfter: bigint; validBefore: bigint; signer: typeof payer }> = {}) {
+  const signer = overrides.signer ?? payer;
+  const authorization = {
+    from: payer.address,
+    to: overrides.to ?? payTo,
+    value: overrides.value ?? 100_000n,
+    validAfter: overrides.validAfter ?? NOW - 10n,
+    validBefore: overrides.validBefore ?? NOW + 120n,
+    nonce: toHex(crypto.getRandomValues(new Uint8Array(32))),
+  };
+  const signature = await signer.signTypedData({
+    domain: { ...USDG_DOMAIN, chainId: CHAIN_ID, verifyingContract: USDG },
+    types: { TransferWithAuthorization: [
+      { name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" },
+      { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" },
+    ] },
+    primaryType: "TransferWithAuthorization",
+    message: authorization,
+  });
+  const header = encodeHeader({
+    x402Version: 2,
+    accepted: { scheme: "exact", network: "eip155:4663" },
+    payload: { signature, authorization: { ...authorization, value: authorization.value.toString(), validAfter: authorization.validAfter.toString(), validBefore: authorization.validBefore.toString() } },
+  });
+  return { header, authorization, signature };
+}
+
+describe("x402 verification", () => {
+  it("accepts a correct payment", async () => {
+    const { header } = await signPayment();
+    await expect(verifyOffChain(parsePaymentHeader(header), price, NOW)).resolves.toBeUndefined();
+  });
+
+  it("refuses wrong recipient, too little, expired, not yet valid and a forged signature", async () => {
+    const cases = [
+      await signPayment({ to: "0x00000000000000000000000000000000000000bb" }),
+      await signPayment({ value: 99_999n }),
+      await signPayment({ validBefore: NOW + 2n }),
+      await signPayment({ validAfter: NOW + 100n }),
+      await signPayment({ signer: privateKeyToAccount(generatePrivateKey()) }),
+    ];
+    for (const { header } of cases) await expect(verifyOffChain(parsePaymentHeader(header), price, NOW)).rejects.toBeInstanceOf(PaymentError);
+  });
+
+  it("refuses headers that are not base64 JSON, other schemes and other networks", () => {
+    expect(() => parsePaymentHeader("not base64 json")).toThrow(PaymentError);
+    expect(() => parsePaymentHeader(encodeHeader({ x402Version: 2, accepted: { scheme: "upto", network: "eip155:4663" }, payload: {} }))).toThrow(/exact/);
+    expect(() => parsePaymentHeader(encodeHeader({ x402Version: 2, accepted: { scheme: "exact", network: "eip155:8453" }, payload: {} }))).toThrow(/eip155:4663/);
+  });
+});
+
+describe("scan service", () => {
+  const scenario = "pragma solidity 0.8.24;\ncontract Scenario { function target() external view returns (address) { return address(this); } }";
+  const settled: Payment[] = [];
+  const searched: SearchInput[] = [];
+  let url = "";
+  let close: () => Promise<void>;
+
+  beforeAll(async () => {
+    const server = createScanService({
+      price,
+      publicUrl: "https://kestrel.example",
+      relayer: "0x00000000000000000000000000000000000000cc",
+      now: () => NOW,
+      settle: async (payment) => {
+        settled.push(payment);
+        return { success: true, transaction: `0x${"ab".repeat(32)}` as Hex, network: "eip155:4663", payer: payment.authorization.from };
+      },
+      search: async (input): Promise<SearchResult> => {
+        searched.push(input);
+        return { found: true, exploitSource: "contract Exploit {}", profile: "address=self", tried: 3, durationMs: 1200, surface: [{ name: "mint", signature: "mint(address,uint256)", selector: "0x40c10f19", inputs: ["address", "uint256"], payable: false, contract: "Points" }] };
+      },
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    close = () => new Promise((resolve) => server.close(() => resolve()));
+  });
+  afterAll(() => close());
+
+  const post = (body: unknown, headers: Record<string, string> = {}) =>
+    fetch(`${url}/v1/scan`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+
+  it("describes itself and its price for free", async () => {
+    const info = await (await fetch(`${url}/v1`)).json();
+    expect(info.price.amount).toBe("100000");
+    const known = await (await fetch(`${url}/.well-known/x402`)).json();
+    expect(known.resources[0].accepts[0]).toMatchObject({ scheme: "exact", network: "eip155:4663", amount: "100000", payTo, asset: USDG, extra: { name: "Global Dollar", version: "1" } });
+  });
+
+  it("refuses a bad request before asking for money", async () => {
+    expect((await post({ source: "contract NotIt {}" })).status).toBe(400);
+    expect((await post({ source: scenario, condition: { template: "role-taken", getter: "bad getter" } })).status).toBe(400);
+    expect(settled).toHaveLength(0);
+  });
+
+  it("asks for payment with a 402 and the PAYMENT-REQUIRED header", async () => {
+    const response = await post({ source: scenario });
+    expect(response.status).toBe(402);
+    const required = JSON.parse(Buffer.from(response.headers.get("payment-required")!, "base64").toString());
+    expect(required.x402Version).toBe(2);
+    expect(required.accepts[0].resource).toBe("https://kestrel.example/v1/scan");
+    expect(settled).toHaveLength(0);
+  });
+
+  it("refuses an underpaying payment without settling it", async () => {
+    const { header } = await signPayment({ value: 1n });
+    const response = await post({ source: scenario }, { "PAYMENT-SIGNATURE": header });
+    expect(response.status).toBe(402);
+    expect((await response.json()).reason).toMatch(/value/);
+    expect(settled).toHaveLength(0);
+  });
+
+  it("settles a good payment, then scans, and returns the result with PAYMENT-RESPONSE", async () => {
+    const { header } = await signPayment();
+    const response = await post({ source: scenario, scenarioEth: "5" }, { "PAYMENT-SIGNATURE": header });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body).toMatchObject({ found: true, exploitSource: "contract Exploit {}", tried: 3, functionsSeen: ["Points.mint(address,uint256)"] });
+    expect(JSON.parse(Buffer.from(response.headers.get("payment-response")!, "base64").toString())).toMatchObject({ success: true, network: "eip155:4663" });
+    expect(settled).toHaveLength(1);
+    expect(searched.at(-1)).toMatchObject({ scenarioEth: "5", condition: { template: "funds-leave" }, maxCandidates: 40 });
+  });
+
+  it("accepts the v1 X-PAYMENT header too", async () => {
+    const { header } = await signPayment();
+    expect((await post({ source: scenario }, { "X-PAYMENT": header })).status).toBe(200);
+  });
+});

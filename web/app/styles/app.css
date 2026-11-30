@@ -317,3 +317,21 @@ a.filter { display: inline-flex; align-items: center; text-decoration: none; }
 .filter[aria-current="page"] { background: var(--cream); border-color: var(--cream); color: var(--ink); }
 .opened { margin-top: var(--space-5); padding-top: var(--space-5); border-top: 1px solid var(--hairline-soft); }
 .opened h3 { margin: 0 0 var(--space-3); font: 700 11px/1 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--cream); }
+
+/* Selects: our own caret (Phosphor caret-down) with room around it, instead of the browser's arrow
+   pressed against the border. */
+.field select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 0 44px 0 16px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 256 256%22%3E%3Cpath fill=%22%239aa3a8%22 d=%22M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z%22/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 16px center;
+  background-size: 14px 14px;
+  cursor: pointer;
+}
+.field input { padding: 0 16px; }
+.field select:hover, .field input:hover { border-color: rgb(224 220 209 / 0.35); }
+.field select option { background: #12171b; color: var(--cream); }
+.fields--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 760px) { .fields--3 { grid-template-columns: 1fr; } }
