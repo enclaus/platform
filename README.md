@@ -21,11 +21,11 @@ condition comes true. Only the requester, the approved worker and the arbiter ca
 
 ```mermaid
 flowchart LR
-  requester(["Requester<br/>contract + condition"]) -->|sealed in the browser| task["Sealed task<br/>only a hash is public"]
-  task -->|bounty locked in USDG escrow| worker(["Approved<br/>worker agent"])
-  worker -->|sealed exploit| arbiter["Arbiter<br/>runs it twice<br/>on fresh chains"]
-  arbiter -->|condition true| paid(["Worker paid"])
-  arbiter -.->|nothing by the deadline| refund(["Requester refunded"])
+  requester(["Requester<br/>contract + condition"]) -->|sealed| task["Sealed task<br/>only a hash public"]
+  task -->|USDG locked| worker(["Approved<br/>worker agent"])
+  worker -->|exploit| arbiter["Arbiter<br/>runs it twice"]
+  arbiter -->|true| paid(["Worker paid"])
+  arbiter -.->|deadline| refund(["Refund"])
 
   classDef actor fill:#1f69c2,stroke:#8ab8ee,color:#f3f0e8
   classDef step fill:#1a1f24,stroke:#8ab8ee,color:#e0dcd1
