@@ -11,8 +11,6 @@ export function SiteHeader() {
       </Link>
       <nav className="site-nav" aria-label="Main">
         <Link href="/how-it-works">How it works</Link>
-        <Link href="/#check">The check</Link>
-        <Link href="/#pricing">Pricing</Link>
         <Link href="/docs">Docs</Link>
         <Link href="/stats">Stats</Link>
         <SocialLinks />
