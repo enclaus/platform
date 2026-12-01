@@ -14,6 +14,7 @@ export function SiteHeader() {
         <Link href="/how-it-works">How it works</Link>
         <Link href="/docs">Docs</Link>
         <Link href="/stats">Stats</Link>
+        <Link href="/docs/verify">Verify</Link>
         <NavTokenAddress />
         <SocialLinks />
         <Link className="button button--ink button--small chamfer" href="/app">

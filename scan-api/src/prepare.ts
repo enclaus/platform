@@ -147,13 +147,7 @@ export function scenarioFor(target: ContractInfo, contracts: ContractInfo[] = [t
   }
   // ETH as other users' funds: payable constructor took it; otherwise a payable function without
   // arguments, then one with simple arguments (deposit(address) and the like), then a plain transfer.
-  if (!target.constructorPayable) {
-    const payable = stateChanging(target.abi).filter((f) => f.stateMutability === "payable" && f.inputs.every((input) => FILLABLE.test(input.type)));
-    payable.sort((a, b) => a.inputs.length - b.inputs.length);
-    lines.push("        if (msg.value > 0) {", "            bool ok;");
-    for (const fn of payable) lines.push(`            if (!ok) (ok, ) = ${callWith("deployed", fn, "msg.value")};`);
-    lines.push('            if (!ok) (ok, ) = deployed.call{value: msg.value}("");', "        }");
-  }
+  if (!target.constructorPayable) lines.push(...fundingLines(target.abi));
   return `
 
 // Added by the Enclaus scan API: deploys ${target.name}${order.length > 1 ? ` (and ${order.filter((c) => c !== target).map((c) => c.name).join(", ")})` : ""}, does its usual setup and gives it the scenario's funds.
@@ -162,6 +156,52 @@ contract Scenario {
 
     constructor() payable {
 ${lines.join("\n")}
+    }
+
+    function target() external view returns (address) {
+        return deployed;
+    }
+}
+`;
+}
+
+/** Solidity lines that pass the Scenario's ETH to `deployed`: a payable function without arguments,
+ *  then one with simple arguments (deposit(address) and the like), then a plain transfer. */
+function fundingLines(abi: readonly unknown[]): string[] {
+  const seen = new Set<string>();
+  const payable = stateChanging(abi)
+    .filter((f) => f.stateMutability === "payable" && f.inputs.every((input) => FILLABLE.test(input.type)))
+    .filter((f) => {
+      const signature = `${f.name}(${f.inputs.map((input) => input.type).join(",")})`;
+      return seen.has(signature) ? false : (seen.add(signature), true);
+    });
+  payable.sort((a, b) => a.inputs.length - b.inputs.length);
+  const lines = ["        if (msg.value > 0) {", "            bool ok;"];
+  for (const fn of payable) lines.push(`            if (!ok) (ok, ) = ${callWith("deployed", fn, "msg.value")};`);
+  lines.push('            if (!ok) (ok, ) = deployed.call{value: msg.value}("");', "        }");
+  return lines;
+}
+
+/**
+ * The caller wrote their own Scenario, but its constructor is not payable, so sending it the
+ * scenario's ETH would revert the deployment. Rename it to CallerScenario and wrap it: our payable
+ * Scenario deploys theirs, takes its target, and passes the ETH on the same way as scenarioFor.
+ * The ETH paths come from every contract's payable functions, since which one the caller's Scenario
+ * deploys is only known at run time.
+ */
+export function wrapCallerScenario(source: string, contracts: ContractInfo[]): string {
+  const renamed = source.replace(/\bcontract\s+Scenario\b/, "contract CallerScenario");
+  const abi = contracts.filter((c) => c.name !== "Scenario" && c.deployable).flatMap((c) => c.abi);
+  return `${renamed}
+
+// Added by the Enclaus scan API: the caller's Scenario (now CallerScenario) has a constructor that
+// does not take ETH, so this one deploys it and gives its target the scenario's funds.
+contract Scenario {
+    address private deployed;
+
+    constructor() payable {
+        deployed = new CallerScenario().target();
+${fundingLines(abi).join("\n")}
     }
 
     function target() external view returns (address) {
@@ -217,6 +257,12 @@ export async function prepareScan(request: { source: string; scenarioEth?: strin
     const target = pickTarget(contracts);
     source += scenarioFor(target, contracts);
     notes.push(`The source had no Scenario contract, so the scan deployed ${target.name} itself${target.constructorInputs.length ? " with simple constructor values" : ""}.`);
+  } else {
+    const caller = contracts.find((c) => c.name === "Scenario");
+    if (caller && !caller.constructorPayable && caller.constructorInputs.length === 0) {
+      source = wrapCallerScenario(source, contracts);
+      notes.push("Your Scenario's constructor does not take ETH, so the scan deployed it as it is and then gave its target the scenario's ETH.");
+    }
   }
   let scenarioEth = request.scenarioEth ?? "0";
   if (!(Number(scenarioEth) > 0)) {

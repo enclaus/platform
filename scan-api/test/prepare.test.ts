@@ -45,6 +45,23 @@ describe("prepareScan", () => {
     expect(prepared.source).toBe(source);
   }, 120_000);
 
+  // OffRouter Studio evaluation 2: the agent wrote its own Scenario without `payable`, and sending it
+  // the scenario's ETH reverted the deployment before Kestrel could try anything.
+  it("wraps a caller's Scenario that cannot take ETH, funds its target and finds the drain", async () => {
+    const callerScenario = `${plain("fixtures/reentrancy/Vulnerable.sol")}
+contract Scenario {
+    Vault private vault;
+    constructor() { vault = new Vault(); }
+    function target() external view returns (address) { return address(vault); }
+}
+`;
+    const { prepared, result } = await scan(callerScenario, { template: "funds-leave", asset: { kind: "eth" } });
+    expect(prepared.source).toContain("contract CallerScenario");
+    expect(prepared.notes.join(" ")).toMatch(/does not take ETH/);
+    expect(result.found).toBe(true);
+    expect(result.condition).toEqual({ template: "funds-leave", asset: { kind: "eth" } });
+  }, 120_000);
+
   it("does not claim a break on a fixed contract", async () => {
     const { result } = await scan(plain("fixtures/unprotected-init/Safe.sol"));
     expect(result.found).toBe(false);

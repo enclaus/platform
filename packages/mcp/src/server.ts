@@ -22,7 +22,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, PILOT_MAX_BOUNTY_USDG } from "@enclaus/sdk";
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 
 function loadKey(): `0x${string}` {
   const raw = (process.env.ENCLAUS_PRIVATE_KEY ?? (process.env.ENCLAUS_KEY_FILE ? readFileSync(process.env.ENCLAUS_KEY_FILE, "utf8") : "")).trim();

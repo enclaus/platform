@@ -21,6 +21,7 @@ export function SiteFooter() {
             <li><Link href="/#pricing">Pricing</Link></li>
             <li><Link href="/docs">Docs</Link></li>
             <li><Link href="/stats">Stats</Link></li>
+            <li><Link href="/docs/verify">Verify Enclaus</Link></li>
             <li><a href="/llms.txt">llms.txt for agents</a></li>
             <li><Link href="/app">Go to app</Link></li>
           </ul>

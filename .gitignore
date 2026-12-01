@@ -46,3 +46,5 @@ arbiter/phala/.enclave.env
 .npm-token
 # Test agent wallet for the live MCP run (never committed)
 .agent-wallet-key
+# MCP Registry domain key, Ed25519 seed hex (never committed)
+.mcp-registry-key
