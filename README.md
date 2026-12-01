@@ -37,9 +37,15 @@ flowchart LR
 
 Read this before trusting it with anything.
 
-- **Arbiter: SIMULATED.** It runs in Docker on an ordinary server, not yet inside an Intel TDX
-  enclave, so its operator could in principle read sealed tasks. Use test contracts only. The enclave
-  build, with a published attestation the browser checks before sealing, is the next milestone.
+- **Arbiter: Intel TDX enclave.** Its keys are made inside the enclave and never leave it. Before
+  anything is sealed to it, the app checks its attestation: Intel's signature on the quote, that the
+  quote names these keys, and that the build is on our published list. The SDK and MCP server
+  (`enclaus_verify_arbiter`) repeat that check on your own machine. It is started for each task and
+  stopped when idle, so a first check can take about a minute.
+- **Enclave limits.** The keys belong to the enclave app, not to one build: a new build we deploy gets
+  the same keys (each build's hash is public, but upgrades are not enforced on chain yet). You trust
+  Intel TDX and the cloud host's key service and OS image. Attestation shows which code runs, not that
+  it is bug free. The Kestrel scan API does not run in an enclave.
 - **Escrow: Bull agreements, not audited.** Tasks are capped at 50 USDG.
 - **Closed pilot:** only wallets on an allow list can sign in and act.
 - **Chain:** Robinhood Chain (4663), USDG.
@@ -82,7 +88,7 @@ Needs Node 24 and Foundry (`forge`, `anvil`) on the PATH.
 ```sh
 npm install
 npm test                                    # unit tests, including real checks on the fixtures
-node arbiter/src/main.ts                    # arbiter on :8080 (SIMULATED, keys in arbiter/.data)
+node arbiter/src/main.ts                    # arbiter on :8080 (local, no enclave; keys in arbiter/.data)
 node packages/kestrel/src/cli.ts fixtures-heldout/open-mint   # Kestrel on one case
 node scripts/kestrel-bench.ts               # Kestrel benchmark -> docs/kestrel-results.md
 node scripts/scan-api-e2e.ts                # scan API end to end on a local chain with a mock USDG ($0)
