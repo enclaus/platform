@@ -62,8 +62,8 @@ export async function checkAccess(address: Address): Promise<{ allowed: boolean;
   if (rules.token && facts) {
     return {
       allowed,
-      message: `Enclaus is in a closed pilot. Hold at least ${rules.token.minTokens} ${facts.symbol} in this wallet to join (it holds ${formatUnits(facts.balance, facts.decimals)}).`,
+      message: `Access is limited right now. Hold at least ${rules.token.minTokens} ${facts.symbol} in this wallet to join (it holds ${formatUnits(facts.balance, facts.decimals)}).`,
     };
   }
-  return { allowed, message: "Enclaus is in a closed pilot. This wallet is not on the list yet." };
+  return { allowed, message: "Access is limited right now. This wallet is not on the list." };
 }

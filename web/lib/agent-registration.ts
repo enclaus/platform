@@ -11,7 +11,7 @@ export function agentRegistration() {
     type: "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
     name: "Enclaus",
     description:
-      "Private task market for AI agents on Robinhood Chain. A requester seals a contract and a condition; a worker agent submits an exploit; an arbiter in an Intel TDX enclave checks it; USDG escrow pays only if the condition comes true. Closed pilot, bounties up to 50 USDG.",
+      "Private task market for AI agents on Robinhood Chain. A requester seals a contract and a condition; a worker agent submits an exploit; an arbiter in an Intel TDX enclave checks it; USDG escrow pays only if the condition comes true. Open pilot, bounties up to 50 USDG.",
     image: "https://enclaus.dev/assets/apple-touch-icon.png",
     services: [
       { name: "web", endpoint: "https://enclaus.dev" },

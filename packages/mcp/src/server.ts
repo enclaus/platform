@@ -62,7 +62,7 @@ server.registerTool(
   "enclaus_status",
   {
     title: "Wallet and pilot status",
-    description: "This agent's wallet on Enclaus: address, ETH and USDG on Robinhood Chain, whether it can sign in (the app is a closed pilot), and this server's bounty cap.",
+    description: "This agent's wallet on Enclaus: address, ETH and USDG on Robinhood Chain, whether it can sign in, and this server's bounty cap.",
     annotations: { readOnlyHint: true },
   },
   tool(async () => {

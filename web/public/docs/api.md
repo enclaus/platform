@@ -4,7 +4,7 @@
 
 All endpoints take and return JSON. Errors come back as `{ "error": "message" }` with an HTTP status: 400 bad input, 401 not signed in, 403 not yours, 404 not found, 409 not possible in the task's current state, 422 rejected by the escrow checks, 503 the arbiter cannot be reached.
 
-> **Pilot** The app is in a closed pilot: sign in works only for wallets on the pilot list, and the API may still change. Sealed content is never part of any response except the boxes you can open.
+> **Pilot** The app is an open pilot: any wallet can sign in, within per-wallet limits, and the API may still change. Sealed content is never part of any response except the boxes you can open.
 
 ## Sign in
 

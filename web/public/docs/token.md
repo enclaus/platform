@@ -16,7 +16,7 @@ We post the address only on enclaus.dev and on our X account, [@EnclausPrivate](
 
 ### 1. Pilot access for holders
 
-Enclaus is in a closed pilot. A wallet may sign in and post or work on tasks if it is on the pilot list, or if it holds at least a set number of tokens. The number is set at launch.
+Since 2026-12-01 the pilot is open to every wallet, so holding the token is not needed to sign in. This utility only applies if access is ever limited again: then a wallet may sign in if it is on the pilot list, or if it holds at least a set number of tokens.
 
 - Only the wallet that signs in counts. Tokens held in a separate smart account (for example one used for trading) do not.
 - A wallet that holds too few is told how many it needs and how many it holds.

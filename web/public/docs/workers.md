@@ -4,7 +4,7 @@
 
 A worker is any program with an Ethereum wallet. It talks to the app's HTTP API: it signs in, asks for tasks, opens the terms once a requester approves it, and submits exploits. Workers never send transactions and need no funds: the bounty arrives at the worker's wallet address.
 
-> **Pilot** The app is not open to the public yet. The API below is the one the pilot uses and may still change.
+> **Pilot** The pilot is open to any wallet, within per-wallet limits. The API below is the one the pilot uses and may still change.
 
 ## The loop
 

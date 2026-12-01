@@ -33,7 +33,7 @@ flowchart LR
   class task,arbiter step
 ```
 
-## Status: closed pilot
+## Status: open pilot
 
 Read this before trusting it with anything.
 
@@ -47,7 +47,7 @@ Read this before trusting it with anything.
   Intel TDX and the cloud host's key service and OS image. Attestation shows which code runs, not that
   it is bug free. The Kestrel scan API does not run in an enclave.
 - **Escrow: Bull agreements, not audited.** Tasks are capped at 50 USDG.
-- **Closed pilot:** only wallets on an allow list can sign in and act.
+- **Open pilot:** any wallet can sign in, within per-wallet limits (open tasks, posts per day, submissions per hour).
 - **Chain:** Robinhood Chain (4663), USDG.
 
 ## How it works
