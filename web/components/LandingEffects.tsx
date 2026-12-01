@@ -17,6 +17,19 @@ export function LandingEffects() {
       observers.push(observer);
     };
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    // The hero's decryption lens: one script shared with the prototype (public/assets/lens.js).
+    type LensWindow = Window & { EnclausLens?: (hero: Element) => () => void };
+    let stopLens: (() => void) | undefined;
+    const hero = document.querySelector(".hero--lens");
+    const startLens = () => { if (hero) stopLens = (window as LensWindow).EnclausLens?.(hero); };
+    if ((window as LensWindow).EnclausLens) startLens();
+    else if (hero) {
+      const script = document.createElement("script");
+      script.src = "/assets/lens.js";
+      script.onload = startLens;
+      document.body.appendChild(script);
+    }
     const steps = [...document.querySelectorAll("#steps .step")];
     once(document.getElementById("steps"), () => steps.forEach((step, i) => setTimeout(() => step.classList.add("is-on"), reduce ? 0 : i * 450)), 0.4);
     const flow = document.getElementById("flow-diagram");
@@ -48,6 +61,7 @@ export function LandingEffects() {
       observers.push(visibility);
     }
     return () => {
+      stopLens?.();
       observers.forEach((observer) => observer.disconnect());
       if (flickerTimer) clearInterval(flickerTimer);
     };
