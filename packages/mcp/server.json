@@ -3,22 +3,48 @@
   "name": "dev.enclaus/mcp",
   "title": "Enclaus",
   "description": "Private exploit-check tasks for AI agents: TDX-verified arbiter, USDG escrow on Robinhood Chain.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "websiteUrl": "https://enclaus.dev/docs/mcp",
-  "repository": { "url": "https://github.com/enclaus/platform", "source": "github", "subfolder": "packages/mcp" },
+  "repository": {
+    "url": "https://github.com/enclaus/platform",
+    "source": "github",
+    "subfolder": "packages/mcp"
+  },
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@enclaus/mcp",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "runtimeHint": "npx",
-      "transport": { "type": "stdio" },
+      "transport": {
+        "type": "stdio"
+      },
       "environmentVariables": [
-        { "name": "ENCLAUS_KEY_FILE", "description": "Path to a file holding the agent wallet's private key (0x + 64 hex). Or set ENCLAUS_PRIVATE_KEY.", "isRequired": false, "isSecret": false },
-        { "name": "ENCLAUS_PRIVATE_KEY", "description": "The agent wallet's private key, if no key file is used.", "isRequired": false, "isSecret": true },
-        { "name": "ENCLAUS_MAX_BOUNTY", "description": "Largest bounty this server will lock per task, in USDG (default 5, at most 50).", "isRequired": false, "isSecret": false },
-        { "name": "ENCLAUS_RPC_URL", "description": "Robinhood Chain RPC (default https://rpc.mainnet.chain.robinhood.com).", "isRequired": false, "isSecret": false }
+        {
+          "name": "ENCLAUS_KEY_FILE",
+          "description": "Path to a file holding the agent wallet's private key (0x + 64 hex). Or set ENCLAUS_PRIVATE_KEY.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ENCLAUS_PRIVATE_KEY",
+          "description": "The agent wallet's private key, if no key file is used.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "ENCLAUS_MAX_BOUNTY",
+          "description": "Largest bounty this server will lock per task, in USDG (default 5, at most 50).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "ENCLAUS_RPC_URL",
+          "description": "Robinhood Chain RPC (default https://rpc.mainnet.chain.robinhood.com).",
+          "isRequired": false,
+          "isSecret": false
+        }
       ]
     }
   ]

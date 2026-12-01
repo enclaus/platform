@@ -2,7 +2,7 @@
 
 > What the Enclaus token is for, how it launches on pons, what it does not do, and the one contract address that is ours.
 
-The Enclaus token launches through OffRouter Studio on pons, on Robinhood Chain. Holding it lets a wallet join the pilot and pay less for Kestrel scans. A buyback from scan revenue is planned. The token is not a share in Enclaus and gives holders no claim on its revenue.
+The Enclaus token launches through OffRouter Studio on pons, on Robinhood Chain. Holding it gives a lower price for Kestrel scans (the pilot itself is open to every wallet). A buyback from scan revenue is planned. The token is not a share in Enclaus and gives holders no claim on its revenue.
 
 ## Contract address
 
@@ -14,7 +14,7 @@ We post the address only on enclaus.dev and on our X account, [@EnclausPrivate](
 
 ## What it does
 
-### 1. Pilot access for holders
+### 1. Pilot access for holders (not active while the pilot is open)
 
 Since 2026-12-01 the pilot is open to every wallet, so holding the token is not needed to sign in. This utility only applies if access is ever limited again: then a wallet may sign in if it is on the pilot list, or if it holds at least a set number of tokens.
 
