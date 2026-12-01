@@ -44,3 +44,5 @@ arbiter/phala/.enclave.env
 
 # npm publish token (never committed)
 .npm-token
+# Test agent wallet for the live MCP run (never committed)
+.agent-wallet-key

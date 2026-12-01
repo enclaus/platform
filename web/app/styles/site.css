@@ -561,3 +561,29 @@ html { overflow-x: clip; }   /* the full-width wave must never widen the page on
   .sealed__note { margin-top: 22px; font: 400 11px/1.5 var(--font-mono); letter-spacing: 0.04em; color: var(--warn); }
   @media (max-width: 900px) { .sealed video { width: 100%; opacity: 0.35; mask-image: none; } }
   @media (prefers-reduced-motion: reduce) { .sealed video { display: none; } .sealed { background: #0d1312 url(/assets/gen/enclave-poster.jpg) 70% 50% / cover no-repeat; } }
+
+/* Token contract address (landing section + docs/token). Markup from web/lib/token.ts; shown only
+   once the TOKEN_ADDRESS secret is set. Selectors are doubled so docs.css's code/link styles lose. */
+.token-section__title { margin: 0; font: 700 clamp(32px, 4vw, 48px)/1 var(--font-display); letter-spacing: -0.02em; color: var(--cream-strong); }
+.token-section .section__head p a { color: var(--cream); }
+.token-ca { max-width: 760px; margin: 0 auto; padding: var(--space-5); background: var(--panel); border: 1px solid var(--hairline); display: grid; gap: var(--space-4); }
+.docs__body .token-ca { margin: var(--space-5) 0; }
+.token-ca .eyebrow { color: var(--muted); }
+.token-ca__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.token-ca .token-ca__address { flex: 1 1 320px; min-width: 0; padding: 12px 14px; background: var(--footer); border: 1px solid var(--hairline-soft); font: 400 15px/1.4 var(--font-mono); color: var(--cream-strong); word-break: break-all; user-select: all; }
+.token-ca__actions { display: flex; gap: var(--space-2); }
+.token-ca .token-ca__button { display: inline-flex; align-items: center; gap: 8px; height: 44px; padding: 0 16px; background: transparent; border: 1px solid var(--hairline); color: var(--cream); font: 700 12px/1 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; text-decoration: none; cursor: pointer; transition: border-color 160ms var(--ease), background 160ms var(--ease); }
+.token-ca .token-ca__button:hover { border-color: var(--cream); background: rgb(224 220 209 / 0.05); }
+.token-ca .token-ca__button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.token-ca .token-ca__warning { display: flex; gap: var(--space-2); align-items: flex-start; margin: 0; font: 400 13px/1.5 var(--font-mono); color: var(--warn); }
+.token-ca__warning .icon { flex: none; margin-top: 2px; }
+@media (max-width: 560px) { .token-ca__actions { width: 100%; } .token-ca .token-ca__button { flex: 1; justify-content: center; } }
+
+/* Token address in the navbar (web/components/NavTokenAddress.tsx): shown only once TOKEN_ADDRESS
+   is set. Click copies the full address. On phones only "CA" and the copy icon stay. */
+.nav-ca { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; background: rgb(10 10 10 / 0.35); border: 1px solid var(--hairline); color: var(--cream-strong); cursor: pointer; transition: border-color 160ms var(--ease), background 160ms var(--ease); }
+.nav-ca:hover { border-color: var(--cream); background: rgb(224 220 209 / 0.08); }
+.nav-ca:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.nav-ca__label { font: 700 11px/1 var(--font-mono); letter-spacing: 0.12em; color: var(--muted); }
+.nav-ca__address { font: 400 12px/1 var(--font-mono); color: var(--cream-strong); }
+@media (max-width: 560px) { .nav-ca__address { display: none; } }

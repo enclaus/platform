@@ -4,7 +4,7 @@
 // Tradeoff: anyone who obtains this exact signature can open what was sealed to the key, so the
 // message says where to sign it. The key lives in this tab's memory only.
 import type { Address } from "viem";
-import { type KeyPair, sealingKeyFromSignature, sealingKeyMessage } from "@enclaus/core";
+import { type KeyPair, sealingKeyFromSignature, sealingKeyMessage, sealingSignatureProblem } from "@enclaus/core";
 import { walletFor } from "./wallet";
 
 const cache = new Map<string, KeyPair>();
@@ -15,7 +15,12 @@ export async function unlockKey(address: Address): Promise<KeyPair> {
   const cached = cache.get(id);
   if (cached) return cached;
   const { client, account } = await walletFor(address);
-  const signature = await client.signMessage({ account, message: sealingKeyMessage(address) });
+  const message = sealingKeyMessage(address);
+  const signature = await client.signMessage({ account, message });
+  // Smart accounts: the key must come out the same every time, so check the signature repeats.
+  let problem = sealingSignatureProblem(signature);
+  if (problem === "check-again") problem = sealingSignatureProblem(signature, await client.signMessage({ account, message }));
+  if (problem) throw new Error(problem);
   const pair = await sealingKeyFromSignature(signature);
   cache.set(id, pair);
   return pair;

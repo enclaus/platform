@@ -124,3 +124,16 @@ describe("keyPairFromSeed", () => {
   });
 });
 
+
+describe("sealingSignatureProblem", () => {
+  it("accepts ordinary signatures, asks smart ones twice, and refuses changing or undeployed ones", async () => {
+    const { sealingSignatureProblem } = await import("../src/identity.ts");
+    const ecdsa = `0x${"ab".repeat(65)}` as const;
+    const smart = `0x${"cd".repeat(200)}` as const;
+    expect(sealingSignatureProblem(ecdsa)).toBeNull();
+    expect(sealingSignatureProblem(smart)).toBe("check-again");
+    expect(sealingSignatureProblem(smart, smart)).toBeNull();
+    expect(sealingSignatureProblem(smart, `0x${"ef".repeat(200)}`)).toMatch(/differently each time/);
+    expect(sealingSignatureProblem(`0x${"12".repeat(100)}${"6492".repeat(16)}`)).toMatch(/not deployed/);
+  });
+});

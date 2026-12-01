@@ -7,7 +7,8 @@ import { docsPages } from "@/content/docs-pages";
 export const dynamicParams = false;
 
 export function generateStaticParams() {
-  return Object.keys(docsPages).filter((slug) => slug !== "index").map((slug) => ({ slug }));
+  // "token" has its own route (docs/token), rendered per request for the contract address.
+  return Object.keys(docsPages).filter((slug) => slug !== "index" && slug !== "token").map((slug) => ({ slug }));
 }
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {

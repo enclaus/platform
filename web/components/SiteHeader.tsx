@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { BrandMark } from "@/components/BrandMark";
+import { NavTokenAddress } from "@/components/NavTokenAddress";
 import { SocialLinks } from "@/components/SocialLinks";
 
 export function SiteHeader() {
@@ -13,6 +14,7 @@ export function SiteHeader() {
         <Link href="/how-it-works">How it works</Link>
         <Link href="/docs">Docs</Link>
         <Link href="/stats">Stats</Link>
+        <NavTokenAddress />
         <SocialLinks />
         <Link className="button button--ink button--small chamfer" href="/app">
           Go to app

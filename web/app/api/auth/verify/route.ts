@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { AuthError, NONCE_COOKIE, SESSION_COOKIE, SESSION_SECONDS, cookieOptions, readToken, signToken, verifySignIn } from "@/lib/auth";
 import { checkAccess } from "@/lib/access";
+import { chainClient } from "@/lib/chain";
 import { consumeNonce } from "@/lib/db";
 import { database, serverEnv } from "@/lib/env";
 
@@ -32,7 +33,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const address = await verifySignIn({ message: body.message, signature: body.signature as `0x${string}`, expectedNonce: nonce.n, domain: url.host, now: new Date() });
+    const address = await verifySignIn({ message: body.message, signature: body.signature as `0x${string}`, expectedNonce: nonce.n, domain: url.host, now: new Date(), chain: chainClient() });
     const access = await checkAccess(address);
     if (!access.allowed) return fail(403, access.message);
     // Only now, with a valid signature, spend the nonce; a second use of the same one is a replay.

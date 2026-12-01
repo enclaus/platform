@@ -7,8 +7,10 @@
 // Tokens are "payload.signature" with HMAC-SHA256 over the payload; WebCrypto only, so this runs
 // the same in Node and in Cloudflare Workers.
 //
-// Limit: signatures are checked offline, which covers ordinary wallets (EOAs). Smart-contract
-// wallets (ERC-1271) would need an RPC call; not supported yet.
+// Signatures: ordinary wallets (EOAs) are checked offline. Anything else is checked on chain through
+// the given client: smart-contract wallets (ERC-1271), including smart accounts not deployed yet
+// (ERC-6492 wrapped signatures), via viem's universal signature check. Sealing keys from smart
+// accounts are guarded separately (core sealingSignatureProblem): the signature must repeat.
 
 import { type Address, getAddress, verifyMessage } from "viem";
 import { parseSiweMessage, validateSiweMessage } from "viem/siwe";
@@ -76,7 +78,11 @@ export { signInMessage } from "@enclaus/core";
  * Checks a signed SIWE message against the nonce this server issued and the domain it serves.
  * Returns the signer's checksummed address, or throws AuthError with a reason safe to show.
  */
-export async function verifySignIn(args: { message: string; signature: `0x${string}`; expectedNonce: string; domain: string; now: Date }): Promise<Address> {
+export interface SignatureChecker {
+  verifyMessage(args: { address: Address; message: string; signature: `0x${string}` }): Promise<boolean>;
+}
+
+export async function verifySignIn(args: { message: string; signature: `0x${string}`; expectedNonce: string; domain: string; now: Date; chain?: SignatureChecker }): Promise<Address> {
   let fields;
   try {
     fields = parseSiweMessage(args.message);
@@ -87,7 +93,9 @@ export async function verifySignIn(args: { message: string; signature: `0x${stri
   if (fields.chainId !== CHAIN_ID) throw new AuthError("wrong chain");
   const valid = validateSiweMessage({ message: fields, domain: args.domain, nonce: args.expectedNonce, time: args.now });
   if (!valid) throw new AuthError("the message is for another site, an old nonce, or has expired");
-  const signed = await verifyMessage({ address: fields.address, message: args.message, signature: args.signature }).catch(() => false);
+  // Offline first (EOA, no RPC); then on chain for smart-contract wallets, when a client is given.
+  let signed = await verifyMessage({ address: fields.address, message: args.message, signature: args.signature }).catch(() => false);
+  if (!signed && args.chain) signed = await args.chain.verifyMessage({ address: fields.address, message: args.message, signature: args.signature }).catch(() => false);
   if (!signed) throw new AuthError("the signature does not match the address");
   return getAddress(fields.address);
 }

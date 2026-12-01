@@ -42,3 +42,26 @@ export function sealingKeyFromSignature(signature: Hex): Promise<KeyPair> {
   const seed = toBytes(sha256(new Uint8Array([...toBytes("enclaus-sealing-key:v1|"), ...toBytes(signature)])));
   return keyPairFromSeed(seed);
 }
+
+/** Suffix of an ERC-6492 signature: a smart account that is not deployed yet signs with its deploy data. */
+const ERC6492_SUFFIX = "6492649264926492649264926492649264926492649264926492649264926492";
+
+/**
+ * Whether a signature can carry a sealing key. The key is derived from the signature, so the same
+ * wallet must produce the same signature every time, or what was sealed to it is lost. Ordinary
+ * wallets (65-byte ECDSA, deterministic) can. A smart-account signature is trusted only when a
+ * second signature over the same message is identical; ERC-6492 signatures never are reused
+ * (they change once the account is deployed). Returns null when fine, else a reason to show.
+ */
+export function sealingSignatureProblem(first: Hex, second?: Hex): string | null {
+  const hex = first.toLowerCase().replace(/^0x/, "");
+  if (hex.endsWith(ERC6492_SUFFIX)) {
+    return "This smart account is not deployed on Robinhood Chain yet, so its signature will change after deployment. Make one transaction with it first, then unlock again.";
+  }
+  if (hex.length === 130) return null; // 65-byte ECDSA: the same key signs the same message the same way
+  if (second === undefined) return "check-again"; // the caller asks the wallet to sign once more and compares
+  if (second.toLowerCase() !== first.toLowerCase()) {
+    return "This wallet signs the same message differently each time (common with passkey wallets), so it cannot hold a sealing key: what you seal could not be opened again. Use a wallet with repeatable signatures, such as an ordinary wallet or a Safe.";
+  }
+  return null;
+}

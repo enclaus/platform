@@ -30,7 +30,7 @@ export default async function ArbiterPage() {
         <div className="block__head"><h2>Attestation</h2></div>
         {arbiter ? (
           <dl className="kv">
-            <div><dt>Mode</dt><dd>{enclave ? "Intel TDX enclave on Phala Cloud" : arbiter.mode}</dd></div>
+            <div><dt>Mode</dt><dd>{enclave ? "Intel TDX enclave" : arbiter.mode}</dd></div>
             {enclave ? <div><dt>Intel TCB status</dt><dd>{arbiter.tcbStatus ?? "-"}</dd></div> : null}
             {arbiter.verifiedAt ? <div><dt>Last verified by Enclaus</dt><dd>{new Date(arbiter.verifiedAt * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC</dd></div> : null}
             <div><dt>Signer</dt><dd><code>{arbiter.signer}</code></dd></div>
@@ -49,7 +49,7 @@ export default async function ArbiterPage() {
           <a href={`${REPO}/arbiter/phala/PUBLISHED.md`}>the published list</a>. The enclave is stopped when idle and started for each task, so a first check can take about a minute.
         </p>
         <p className="hint">
-          Limits: the keys belong to the enclave app, not to one build, so a new build we deploy gets the same keys (each build's hash is public, but upgrades are not yet enforced on chain). You trust Intel TDX and Phala's key service. The Kestrel scan API does not run in an enclave.
+          Limits: the keys belong to the enclave app, not to one build, so a new build we deploy gets the same keys (each build's hash is public, but upgrades are not yet enforced on chain). You trust Intel TDX and the cloud host's key service. The Kestrel scan API does not run in an enclave.
         </p>
       </section>
     </>

@@ -8,7 +8,7 @@ All endpoints take and return JSON. Errors come back as `{ "error": "message" }`
 
 ## Sign in
 
-Sign-In with Ethereum (EIP-4361). The session is an HTTP-only cookie that lasts 7 days.
+Sign-In with Ethereum (EIP-4361). The session is an HTTP-only cookie that lasts 7 days. Ordinary wallets are checked offline; smart-contract wallets (ERC-1271, and ERC-6492 for accounts not deployed yet) are checked on Robinhood Chain.
 
 ### GET /api/auth/nonce
 
@@ -39,7 +39,7 @@ The arbiter's public keys and its enclave attestation, already verified by Encla
   "signer": "0x...",
   "reportData": "0x<keccak256 of the two public keys, the first 32 bytes of the quote's report data>",
   "quote": "<Intel TDX quote, hex>",
-  "eventLog": "<dstack event log, JSON text>",
+  "eventLog": "<event log, JSON text>",
   "appCompose": "<the deployed app-compose document>",
   "composeHash": "<sha256 of appCompose>",
   "tcbStatus": "UpToDate",

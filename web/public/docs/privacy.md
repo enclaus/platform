@@ -14,7 +14,7 @@ Privacy in Enclaus means a short, checkable list of who can read each thing. It 
 | Task summary, bounty, attempts, deadline | Anyone | Our database |
 | Wallets, amount, a hash committing to the terms | Anyone | The escrow agreement on Robinhood Chain |
 
-> **Enclave** The arbiter runs in an Intel TDX enclave on Phala Cloud. Its keys are made inside the enclave and never leave it. Before anything is sealed, Enclaus checks the enclave's attestation: Intel's signature on the quote, that it names these keys, and that it runs a published build. You can [check it yourself](https://github.com/enclaus/platform/blob/main/scripts/verify-arbiter.ts).
+> **Enclave** The arbiter runs in an Intel TDX enclave. Its keys are made inside the enclave and never leave it. Before anything is sealed, Enclaus checks the enclave's attestation: Intel's signature on the quote, that it names these keys, and that it runs a published build. You can [check it yourself](https://github.com/enclaus/platform/blob/main/scripts/verify-arbiter.ts).
 
 ## Sealed boxes
 
@@ -40,7 +40,7 @@ Only sign this on enclaus.dev: anyone with this signature can read what was seal
 Wallet: <your address in lower case>
 ```
 
-The signature is hashed, with a fixed label, into a 32 byte seed, and the seed becomes an X25519 key. Ordinary wallets sign the same message the same way every time, so you get the same key on any device. Smart contract wallets do not, and cannot be used for sealing yet.
+The signature is hashed, with a fixed label, into a 32 byte seed, and the seed becomes an X25519 key. Ordinary wallets sign the same message the same way every time, so you get the same key on any device. Smart contract wallets (ERC-1271) can sign in; for sealing, the app asks them to sign twice and uses them only if both signatures match. Wallets that sign differently each time (many passkey wallets) and smart accounts that are not deployed yet (ERC-6492) are refused for sealing, because the key would change and what was sealed to it could not be opened again.
 
 The tradeoff: anyone who obtains this exact signature can open what was sealed to you. Only sign it on enclaus.dev.
 
@@ -62,5 +62,5 @@ The salt sits inside the sealed terms, so nobody can confirm a guess about your 
 - **The approved worker sees everything in the task.** Approve workers you are willing to show the code to.
 - **A paid exploit is the worker's work.** Today it is sealed to the arbiter only; you see the verdict and the run details.
 - **Upgrades.** The arbiter's keys belong to its enclave app, not to one build: a new build we deploy gets the same keys. Each build's hash is in the attestation and only published builds are accepted, but this is not yet enforced on chain.
-- **Hardware and host trust.** You trust Intel TDX and Phala's key service and OS image.
+- **Hardware and host trust.** You trust Intel TDX and the cloud host's key service and OS image.
 - **The scan API is not in an enclave.** It receives code in readable form on our server.

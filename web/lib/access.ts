@@ -4,9 +4,10 @@
 //   - TOKEN_ADDRESS + TOKEN_ACCESS_MIN: also any wallet holding at least that many tokens.
 // The token check reads the signing wallet's balance only: tokens held by another address (for
 // example a smart account used for trading) do not count.
-import { type Address, formatUnits, getAddress, isAddress, parseAbi, parseUnits } from "viem";
+import { type Address, formatUnits, parseAbi, parseUnits } from "viem";
 import { chainClient } from "./chain";
 import { optionalEnv } from "./env";
+import { tokenAddress } from "./token";
 
 export interface AccessRules {
   allowList: string[];
@@ -29,9 +30,9 @@ export function decideAccess(address: Address, rules: AccessRules, facts: TokenF
 
 export function accessRules(): AccessRules {
   const allowList = optionalEnv("ALLOWED_WALLETS").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
-  const address = optionalEnv("TOKEN_ADDRESS");
+  const address = tokenAddress();
   const minTokens = optionalEnv("TOKEN_ACCESS_MIN");
-  const token = address && isAddress(address) && /^\d+(\.\d+)?$/.test(minTokens) ? { address: getAddress(address), minTokens } : null;
+  const token = address && /^\d+(\.\d+)?$/.test(minTokens) ? { address, minTokens } : null;
   return { allowList, token };
 }
 
