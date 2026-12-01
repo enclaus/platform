@@ -15,6 +15,7 @@
 import { getCollateralAndVerify } from "@phala/dcap-qvl";
 import { type ArbiterAttestationDoc, AttestationError, type QuoteCheck, verifyArbiterAttestation } from "@enclaus/core";
 import type { Db } from "./db";
+import { checkEnclaveStart } from "./limits";
 
 export type Env = Record<string, unknown>;
 
@@ -83,6 +84,8 @@ export async function wakeArbiter(env: Env, db: Db): Promise<boolean> {
   const state = await phala(env, `/cvms/${encodeURIComponent(text(env, "PHALA_CVM_ID"))}/state`);
   const status = String(state?.status ?? "");
   if (["stopped", "exited", "shutdown", "shut_down"].includes(status)) {
+    // Throws LimitError when today's start budget is used up (shown to the caller as 429).
+    await checkEnclaveStart(db, Number(text(env, "ENCLAVE_STARTS_PER_DAY") || 30));
     await phala(env, `/cvms/${encodeURIComponent(text(env, "PHALA_CVM_ID"))}/start`, "POST");
     await writeState(db, "last_start", String(Date.now()));
   }

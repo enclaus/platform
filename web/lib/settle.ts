@@ -23,7 +23,9 @@ export async function settleTask(db: Db, id: string): Promise<SettleOutcome> {
     return { task, pending: "this task has no condition-true verdict waiting to be paid" };
   }
   // Only the enclave holds the key Bull accepts; if it is stopped, start it and retry later.
-  if (!(await wakeArbiter(appEnv(), db))) return { task, pending: STARTING_MESSAGE };
+  const awake = await wakeArbiter(appEnv(), db).catch((error: Error) => error);
+  if (awake instanceof Error) return { task, pending: awake.message };
+  if (!awake) return { task, pending: STARTING_MESSAGE };
   const response = await arbiterFetch("/attest", {
     method: "POST",
     headers: { "content-type": "application/json" },

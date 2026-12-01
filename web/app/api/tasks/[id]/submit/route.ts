@@ -7,6 +7,7 @@ import { type Verdict, verdictFromJson, verifyVerdict } from "@enclaus/core";
 import { ApiError, arbiterAttestation, arbiterFetch, requireArbiterAwake, checkBox, isWallet, publicTask, readJson, requireWallet, route } from "@/lib/api";
 import { addBox, applyEvent, boxesOf, getTask } from "@/lib/db";
 import { settleTask } from "@/lib/settle";
+import { checkSubmitLimits } from "@/lib/limits";
 import { database } from "@/lib/env";
 
 export const POST = route(async (request: Request, { params }: { params: Promise<{ id: string }> }) => {
@@ -22,6 +23,8 @@ export const POST = route(async (request: Request, { params }: { params: Promise
 
   // The enclave may be stopped between tasks: wake it, and ask the worker to come back if it was asleep.
   await requireArbiterAwake();
+  // Counted only once the enclave is up, so "starting" retries do not use the hourly allowance.
+  await checkSubmitLimits(db, worker);
   const arbiter = await arbiterAttestation();
   const exploit = await checkBox(body.exploit, arbiter.sealingPublicKey, "the exploit");
   const [termsForArbiter] = await boxesOf(db, id, "terms", arbiter.sealingPublicKey);

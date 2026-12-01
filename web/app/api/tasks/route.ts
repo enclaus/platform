@@ -2,6 +2,7 @@
 // POST /api/tasks                       creates and publishes a sealed task (requester)
 import { NextResponse } from "next/server";
 import { amountUnits } from "@enclaus/escrow";
+import { checkPostLimits } from "@/lib/limits";
 import { ApiError, arbiterAttestation, checkBox, publicTask, readJson, requireWallet, route } from "@/lib/api";
 import { addBox, applyEvent, createTask, openTasks, tasksForWorker, tasksOf } from "@/lib/db";
 import { database } from "@/lib/env";
@@ -40,6 +41,8 @@ export const POST = route(async (request: Request) => {
   if (summary.length < 3 || summary.length > 280 || /[<>]/.test(summary)) throw new ApiError(400, "summary must be 3 to 280 characters, no < or >");
   if (!/^[0-9a-f]{64}$/.test(body.requesterKey ?? "")) throw new ApiError(400, "requesterKey must be a 32-byte hex key");
 
+  // Limits last, so a malformed request is not counted against the wallet.
+  await checkPostLimits(database(), requester);
   const arbiter = await arbiterAttestation();
   const arbiterBox = await checkBox(body.terms?.arbiter, arbiter.sealingPublicKey, "terms for the arbiter");
   const requesterBox = await checkBox(body.terms?.requester, body.requesterKey, "terms for the requester");

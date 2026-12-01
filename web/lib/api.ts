@@ -7,6 +7,7 @@ import { IllegalTransitionError, type SealedBox, boxHash } from "@enclaus/core";
 import { EscrowError } from "@enclaus/escrow";
 import { ConflictError, type TaskRow } from "./db";
 import { checkAccess } from "./access";
+import { LimitError } from "./limits";
 import { appEnv, database } from "./env";
 import { type Attestation, ArbiterUnavailable, STARTING_MESSAGE, arbiterRequest, currentAttestation, wakeArbiter } from "./enclave";
 import { AttestationError } from "@enclaus/core";
@@ -32,6 +33,7 @@ export function route<A extends unknown[]>(handler: (...args: A) => Promise<Resp
       if (error instanceof IllegalTransitionError) return NextResponse.json({ error: "that action is not possible in the task's current state" }, { status: 409 });
       if (error instanceof ConflictError) return NextResponse.json({ error: error.message }, { status: 409 });
       if (error instanceof EscrowError) return NextResponse.json({ error: error.message }, { status: 422 });
+      if (error instanceof LimitError) return NextResponse.json({ error: error.message }, { status: 429 });
       console.error("api error:", (error as Error).message);
       return NextResponse.json({ error: "internal error" }, { status: 500 });
     }

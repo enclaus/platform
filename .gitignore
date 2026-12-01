@@ -37,3 +37,7 @@ scan-api/.data/
 .phala-api-key
 # Secrets for the enclave arbiter deploy (never committed)
 arbiter/phala/.enclave.env
+
+# Telegram bot token for alerts (never committed)
+.telegram-bot-token
+.telegram-chat-id
