@@ -109,6 +109,7 @@ export function publicTask(task: TaskRow) {
     deadlineHours: task.deadline_hours,
     agreementId: task.agreement_id,
     agreementExpiresAt: task.agreement_expires_at,
+    agreementContract: task.agreement_contract,
     worker: task.worker,
     lockTx: task.lock_tx,
     releaseTx: task.release_tx,

@@ -19,6 +19,7 @@ import {
   decodeEventLog,
   decodeFunctionData,
   encodeFunctionData,
+  getAddress,
   isAddressEqual,
   keccak256,
   parseAbi,
@@ -29,8 +30,15 @@ import {
 export const ROBINHOOD_CHAIN_ID = 4663;
 export const BULL = {
   api: "https://www.bull.family/api/v1",
-  agreement: "0x7AB58fAAe65eFCF0037635382cAA546EaC233DA6",
+  /** Bull's current agreement contract on Robinhood Chain (bull.family/llms.txt, 2026-12-01). New agreements go here. */
+  agreement: "0x68EA365B103f98392B1e5Be9f38d4AD47B5178Ed",
 } as const satisfies { api: string; agreement: Address };
+/**
+ * Every Bull agreement contract we have used, newest first. Agreements stay on the contract they
+ * were created on, so release, refund and receipt reads accept any of these (same ABI, checked).
+ */
+export const BULL_AGREEMENTS: readonly Address[] = [BULL.agreement, "0x7AB58fAAe65eFCF0037635382cAA546EaC233DA6"];
+const isBullAgreement = (address: Address) => BULL_AGREEMENTS.some((known) => isAddressEqual(known, address));
 export const USDG: Address = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
 export const USDG_DECIMALS = 6;
 /** Pilot cap per task while the escrow is unaudited. */
@@ -190,9 +198,14 @@ export async function prepareAgreement(request: AgreementRequest, options: { max
   return verifyBullAgreement(body, request, options);
 }
 
-export const attestTx = (id: bigint): Tx => ({ to: BULL.agreement, data: encodeFunctionData({ abi: AGREEMENT_ABI, functionName: "attest", args: [id, 0n] }), value: 0n });
-export const releaseTx = (id: bigint): Tx => ({ to: BULL.agreement, data: encodeFunctionData({ abi: AGREEMENT_ABI, functionName: "release", args: [id] }), value: 0n });
-export const refundTx = (id: bigint): Tx => ({ to: BULL.agreement, data: encodeFunctionData({ abi: AGREEMENT_ABI, functionName: "refund", args: [id] }), value: 0n });
+/** The contract an agreement lives on, checked against the known list (never an arbitrary address). */
+function knownContract(contract: Address): Address {
+  if (!isBullAgreement(contract)) throw new EscrowError(`${contract} is not a Bull agreement contract we use`);
+  return contract;
+}
+export const attestTx = (id: bigint, contract: Address = BULL.agreement): Tx => ({ to: knownContract(contract), data: encodeFunctionData({ abi: AGREEMENT_ABI, functionName: "attest", args: [id, 0n] }), value: 0n });
+export const releaseTx = (id: bigint, contract: Address = BULL.agreement): Tx => ({ to: knownContract(contract), data: encodeFunctionData({ abi: AGREEMENT_ABI, functionName: "release", args: [id] }), value: 0n });
+export const refundTx = (id: bigint, contract: Address = BULL.agreement): Tx => ({ to: knownContract(contract), data: encodeFunctionData({ abi: AGREEMENT_ABI, functionName: "refund", args: [id] }), value: 0n });
 
 export interface CreatedAgreement {
   id: bigint;
@@ -202,16 +215,18 @@ export interface CreatedAgreement {
   amount: bigint;
   expiry: bigint;
   termsHash: Hex;
+  /** The Bull contract the agreement lives on. */
+  contract: Address;
 }
 
 /** Reads every field of the AgreementCreated event from a createAgreement receipt. */
 export function createdAgreementFromReceipt(receipt: TransactionReceipt): CreatedAgreement {
   if (receipt.status !== "success") throw new EscrowError("the transaction reverted");
   for (const log of receipt.logs) {
-    if (!isAddressEqual(log.address, BULL.agreement)) continue;
+    if (!isBullAgreement(log.address)) continue;
     try {
       const event = decodeEventLog({ abi: AGREEMENT_ABI, data: log.data, topics: log.topics });
-      if (event.eventName === "AgreementCreated") return { ...event.args } as CreatedAgreement;
+      if (event.eventName === "AgreementCreated") return { ...event.args, contract: getAddress(log.address) } as CreatedAgreement;
     } catch {
       // another event of this contract
     }
@@ -238,7 +253,7 @@ export function verifyCreatedAgreement(created: CreatedAgreement, expected: { pa
 /** Reads the agreement id from the createAgreement receipt. */
 export function agreementIdFromReceipt(receipt: TransactionReceipt): bigint {
   for (const log of receipt.logs) {
-    if (!isAddressEqual(log.address, BULL.agreement)) continue;
+    if (!isBullAgreement(log.address)) continue;
     try {
       const event = decodeEventLog({ abi: AGREEMENT_ABI, data: log.data, topics: log.topics });
       if (event.eventName === "AgreementCreated") return event.args.id;
@@ -260,13 +275,14 @@ const USDG_TRANSFER = parseAbi(["event Transfer(address indexed from, address in
 export function verifyRefund(
   tx: { to: Address | null; input: Hex },
   receipt: TransactionReceipt,
-  expected: { agreementId: bigint; payer: Address; amountUsdg: string },
+  expected: { agreementId: bigint; payer: Address; amountUsdg: string; contract?: Address },
 ): void {
+  const contract = knownContract(expected.contract ?? BULL.agreement);
   const fail = (why: string): never => {
     throw new EscrowError(`not a refund of this task's agreement: ${why}`);
   };
   if (receipt.status !== "success") fail("the transaction reverted");
-  if (!tx.to || !isAddressEqual(tx.to, BULL.agreement)) fail("not sent to Bull's agreement contract");
+  if (!tx.to || !isAddressEqual(tx.to, contract)) fail("not sent to Bull's agreement contract for this task");
   let call;
   try {
     call = decodeFunctionData({ abi: AGREEMENT_ABI, data: tx.input });
@@ -279,7 +295,7 @@ export function verifyRefund(
     if (!isAddressEqual(log.address, USDG)) return false;
     try {
       const event = decodeEventLog({ abi: USDG_TRANSFER, data: log.data, topics: log.topics });
-      return isAddressEqual(event.args.from, BULL.agreement) && isAddressEqual(event.args.to, expected.payer) && event.args.value === amount;
+      return isAddressEqual(event.args.from, contract) && isAddressEqual(event.args.to, expected.payer) && event.args.value === amount;
     } catch {
       return false;
     }

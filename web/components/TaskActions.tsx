@@ -123,7 +123,7 @@ export function TaskActions({ task, role, wallet, paymentPending }: { task: Publ
   const refund = () =>
     run("Sending the refund", async () => {
       // Anyone may send refund(id) once the agreement has expired; the USDG always goes back to the requester.
-      const hash = await sendOnRobinhood(wallet!, refundTx(BigInt(task.agreementId!)));
+      const hash = await sendOnRobinhood(wallet!, refundTx(BigInt(task.agreementId!), (task.agreementContract ?? undefined) as `0x${string}` | undefined));
       setBusy("Waiting for the refund to be mined");
       for (let i = 0; i < 60; i++) {
         try {

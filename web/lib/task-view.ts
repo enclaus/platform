@@ -29,6 +29,7 @@ export interface PublicTask {
   deadlineHours: number;
   agreementId: string | null;
   agreementExpiresAt: number | null;
+  agreementContract: string | null;
   worker: string | null;
   lockTx: string | null;
   releaseTx: string | null;

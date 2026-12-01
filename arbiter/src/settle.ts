@@ -21,6 +21,8 @@ export interface SettlementRecord {
   agreementId?: string;
   attestTx?: Hex;
   releaseTx?: Hex;
+  /** The Bull contract the agreement lives on (read from the lock receipt). */
+  agreementContract?: Hex;
 }
 
 export class SettlementError extends Error {
@@ -80,14 +82,14 @@ export async function settle(request: SettleRequest, store: SettlementStore, sig
     if (created.id.toString() !== request.agreementId) throw new SettlementError(400, "the lock transaction created a different agreement");
     if (created.termsHash !== expectedTermsHash(record.commitment)) throw new SettlementError(400, "that agreement does not commit to the terms this arbiter checked");
 
-    const hash = await wallet.sendTransaction(attestTx(created.id));
+    const hash = await wallet.sendTransaction(attestTx(created.id, created.contract));
     const attested = await publicClient.waitForTransactionReceipt({ hash });
     if (attested.status !== "success") throw new SettlementError(502, "attest reverted on chain");
-    await store.put({ ...record, agreementId: request.agreementId, attestTx: hash });
+    await store.put({ ...record, agreementId: request.agreementId, agreementContract: created.contract, attestTx: hash });
   }
 
   const current = store.get(request.taskId, request.attempt)!;
-  const hash = await wallet.sendTransaction(releaseTx(BigInt(current.agreementId!)));
+  const hash = await wallet.sendTransaction(releaseTx(BigInt(current.agreementId!), current.agreementContract));
   const released = await publicClient.waitForTransactionReceipt({ hash });
   if (released.status !== "success") throw new SettlementError(502, "release reverted on chain (it may already be released or expired)");
   const done = { ...current, releaseTx: hash };

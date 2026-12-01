@@ -28,6 +28,6 @@ export const POST = route(async (request: Request, { params }: { params: Promise
   verifyCreatedAgreement(created, { payer: wallet, payee: task.worker as Address, amountUsdg: task.bounty_usdg, commitment: task.commitment as Hex });
 
   await addBox(db, { id: workerTerms.id, task_id: id, kind: "terms", attempt: null, recipient: workerTerms.box.to, body: JSON.stringify(workerTerms.box) });
-  const locked = await applyEvent(db, id, "lock", { agreement_id: created.id.toString(), agreement_expires_at: Number(created.expiry), lock_tx: body.txHash!.toLowerCase() });
+  const locked = await applyEvent(db, id, "lock", { agreement_id: created.id.toString(), agreement_expires_at: Number(created.expiry), agreement_contract: created.contract, lock_tx: body.txHash!.toLowerCase() });
   return NextResponse.json({ task: publicTask(locked) });
 });

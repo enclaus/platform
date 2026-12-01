@@ -158,7 +158,9 @@ for (;;) {
   // The newest task from your wallet that Kestrel holds (also found again after a restart).
   if (!taskId) {
     const mine = await agent.workTasks().catch(() => []);
-    taskId = mine.find((task) => task.requester.toLowerCase() === yourWallet.toLowerCase() && !["paid", "refunded", "cancelled", "exhausted"].includes(task.state))?.id ?? null;
+    // Only a task posted in the last 2 hours: older unfinished ones (e.g. waiting for a refund) are not this run's.
+    const recent = (task: { createdAt?: number }) => Number(task.createdAt ?? 0) * 1000 > Date.now() - 2 * 3600_000;
+    taskId = mine.find((task) => task.requester.toLowerCase() === yourWallet.toLowerCase() && recent(task as { createdAt?: number }) && !["paid", "refunded", "cancelled", "exhausted"].includes(task.state))?.id ?? null;
   }
   if (!taskId) {
     tell("waiting-post", "waiting for your task to appear...");

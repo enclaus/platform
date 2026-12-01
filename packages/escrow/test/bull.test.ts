@@ -7,6 +7,7 @@ import { type Address, type Hex, type TransactionReceipt, decodeFunctionData, en
 import {
   AGREEMENT_ABI,
   BULL,
+  BULL_AGREEMENTS,
   EscrowError,
   USDG,
   type AgreementRequest,
@@ -172,5 +173,16 @@ describe("verifyRefund", () => {
     expect(() => verifyRefund(tx, receipt([transferLog(BULL.agreement, BULL.agreement, 1_000_000n)]), expected)).toThrow(/no USDG transfer/);
     expect(() => verifyRefund(tx, receipt(good, "reverted"), expected)).toThrow(/reverted/);
     expect(() => verifyRefund({ to: USDG, input: tx.input }, receipt(good), expected)).toThrow(/not sent to Bull/);
+  });
+});
+
+describe("Bull's earlier agreement contract", () => {
+  // Bull moved to a new agreement contract on 2026-12-01; agreements made before stay on the old one.
+  const OLD = "0x7AB58fAAe65eFCF0037635382cAA546EaC233DA6" as const;
+  it("sends release and refund to the contract the agreement lives on, and only to a known one", () => {
+    expect(refundTx(7n, OLD).to).toBe(OLD);
+    expect(releaseTx(7n).to).toBe(BULL.agreement);
+    expect(BULL_AGREEMENTS).toContain(OLD);
+    expect(() => refundTx(7n, "0x00000000000000000000000000000000000000aa")).toThrow(/not a Bull agreement contract/);
   });
 });

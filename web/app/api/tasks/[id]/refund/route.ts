@@ -26,7 +26,7 @@ export const POST = route(async (request: Request, { params }: { params: Promise
   const hash = body.txHash as Hex;
   const [tx, receipt] = await Promise.all([client.getTransaction({ hash }).catch(() => null), client.getTransactionReceipt({ hash }).catch(() => null)]);
   if (!tx || !receipt) throw new ApiError(404, "transaction not found yet; wait for it to be mined and try again");
-  verifyRefund({ to: tx.to, input: tx.input }, receipt, { agreementId: BigInt(task.agreement_id), payer: task.requester as Address, amountUsdg: task.bounty_usdg });
+  verifyRefund({ to: tx.to, input: tx.input }, receipt, { agreementId: BigInt(task.agreement_id), payer: task.requester as Address, amountUsdg: task.bounty_usdg, contract: (task.agreement_contract ?? undefined) as Address | undefined });
 
   const refunded = await applyEvent(db, id, "deadlinePassed", { refund_tx: hash.toLowerCase() });
   return NextResponse.json({ task: publicTask(refunded) });
