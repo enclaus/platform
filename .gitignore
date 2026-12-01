@@ -48,3 +48,5 @@ arbiter/phala/.enclave.env
 .agent-wallet-key
 # MCP Registry domain key, Ed25519 seed hex (never committed)
 .mcp-registry-key
+# Reputation writer wallet key (Cloudflare secret REPUTATION_WRITER_KEY; never committed)
+.reputation-writer-key

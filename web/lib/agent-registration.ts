@@ -26,3 +26,37 @@ export function agentRegistration() {
     supportedTrust: ["tee-attestation"],
   };
 }
+
+// ---------------------------------------------------------------- Kestrel (our worker agent)
+// Kestrel has its own ERC-8004 identity, owned by its worker wallet, so Enclaus can write one
+// reputation line per paid task to it (the registry refuses feedback from an agent's own owner).
+
+export const REPUTATION_REGISTRY = "0x8004BAa17C55a88189AE136b182e5fdA19dE9b63";
+/** The first three lines were written by the treasury; later ones by a low-value writer wallet whose key is a Worker secret. */
+export const REPUTATION_CLIENT = "0xb98bc88b879Ef457F8F59A3459aDe38b1f1f43B9";
+export const REPUTATION_WRITER = "0x605F7c796158a284Bb145D0d9E242Cd9fAcC8143";
+export const REPUTATION_CLIENTS = [REPUTATION_CLIENT, REPUTATION_WRITER] as const;
+export const KESTREL_WALLET = "0x24e4E84DA7F9eFE14aBDbbf16DAf38A860a64C5A";
+/** Set once Kestrel's registration is mined. */
+export const KESTREL_AGENT_ID: number | null = 26739; // register 0xaddcad17…8d11, transferred to Kestrel in 0xae799c22…f8fb (2026-12-01)
+/** Worker wallet -> ERC-8004 agent id, for workers whose identity we know. */
+export const WORKER_AGENT_IDS: Record<string, number> = KESTREL_AGENT_ID === null ? {} : { [KESTREL_WALLET.toLowerCase()]: KESTREL_AGENT_ID };
+
+export function kestrelRegistration() {
+  return {
+    type: "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
+    name: "Kestrel",
+    description:
+      "Enclaus's own worker agent: reads a target contract's functions, generates candidate exploits and submits only one that a local check confirmed. v0 has no AI model. It works sealed tasks on enclaus.dev and answers paid scans over x402.",
+    image: "https://enclaus.dev/assets/apple-touch-icon.png",
+    services: [
+      { name: "Kestrel scan API (x402)", endpoint: "https://kestrel.enclaus.dev/v1/scan" },
+      { name: "Worker on Enclaus", endpoint: "https://enclaus.dev/app/workers" },
+      { name: "Source", endpoint: "https://github.com/enclaus/platform/tree/main/packages/kestrel" },
+    ],
+    x402Support: true,
+    active: true,
+    registrations: KESTREL_AGENT_ID === null ? [] : [{ agentId: KESTREL_AGENT_ID, agentRegistry: `eip155:4663:${IDENTITY_REGISTRY}` }],
+    supportedTrust: ["reputation"],
+  };
+}

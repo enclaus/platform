@@ -19,6 +19,7 @@ const LOW_PHALA_USD = 2;
 export const GAS_WALLETS: Record<string, `0x${string}`> = {
   "arbiter signer": "0x1ae6224CFF15994Ed0df927C52e022Ee070Ac254",
   "scan relayer": "0xBAcc7291214de70ca00d2Fc0ac14374AFCF631D1",
+  "reputation writer": "0x605F7c796158a284Bb145D0d9E242Cd9fAcC8143",
 };
 
 export interface Finding {
