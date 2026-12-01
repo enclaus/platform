@@ -184,7 +184,14 @@ export class KestrelAgent {
 
     const arbiter = await this.api<{ sealingPublicKey: string }>("/api/arbiter");
     const exploit = await seal(result.exploitSource!, arbiter.sealingPublicKey, `exploit:${task.id}:${attempt}`);
-    const submitted = await this.api<{ verdict: { outcome: string }; pending?: string }>(`/api/tasks/${task.id}/submit`, { exploit });
+    let submitted: { verdict: { outcome: string }; pending?: string };
+    try {
+      submitted = await this.api(`/api/tasks/${task.id}/submit`, { exploit });
+    } catch (error) {
+      // 503: the arbiter's enclave is starting (or briefly unreachable). Nothing was used; the next pass submits again.
+      if (error instanceof HttpError && error.status === 503) return note(`${task.id}: arbiter not ready (${error.message}), will submit again`);
+      throw error;
+    }
     this.state.submitted[`${task.id}:${attempt}`] = { attempt, outcome: submitted.verdict.outcome, at: new Date().toISOString() };
     await this.saveState();
     note(`${task.id}: submitted, verdict ${submitted.verdict.outcome}${submitted.pending ? `, payment pending (${submitted.pending})` : ""}`);

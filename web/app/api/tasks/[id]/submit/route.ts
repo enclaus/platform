@@ -4,7 +4,7 @@
 // is stored, and the requester's copy of the details is stored sealed.
 import { NextResponse } from "next/server";
 import { type Verdict, verdictFromJson, verifyVerdict } from "@enclaus/core";
-import { ApiError, arbiterAttestation, arbiterFetch, checkBox, isWallet, publicTask, readJson, requireWallet, route } from "@/lib/api";
+import { ApiError, arbiterAttestation, arbiterFetch, requireArbiterAwake, checkBox, isWallet, publicTask, readJson, requireWallet, route } from "@/lib/api";
 import { addBox, applyEvent, boxesOf, getTask } from "@/lib/db";
 import { settleTask } from "@/lib/settle";
 import { database } from "@/lib/env";
@@ -20,6 +20,8 @@ export const POST = route(async (request: Request, { params }: { params: Promise
   if (task.state !== "working") throw new ApiError(409, "the task is not accepting a submission now");
   const attempt = task.attempts_used + 1;
 
+  // The enclave may be stopped between tasks: wake it, and ask the worker to come back if it was asleep.
+  await requireArbiterAwake();
   const arbiter = await arbiterAttestation();
   const exploit = await checkBox(body.exploit, arbiter.sealingPublicKey, "the exploit");
   const [termsForArbiter] = await boxesOf(db, id, "terms", arbiter.sealingPublicKey);

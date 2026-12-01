@@ -4,3 +4,4 @@ export * from "./conditions.ts";
 export * from "./sealing.ts";
 export * from "./verdict.ts";
 export * from "./identity.ts";
+export * from "./attestation.ts";

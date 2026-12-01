@@ -203,3 +203,44 @@ describe("holder discount", () => {
     expect((await post({ "PAYMENT-SIGNATURE": full.header })).status).toBe(200);
   });
 });
+
+describe("several requests at once", () => {
+  // An evaluation sends its tasks together: all of them must be scanned, at most `concurrent` at a time.
+  it("queues paid scans instead of refusing them, and runs two side by side", async () => {
+    let running = 0;
+    let peak = 0;
+    const lines: string[] = [];
+    const server = createScanService({
+      price,
+      publicUrl: "https://kestrel.example",
+      relayer: "0x00000000000000000000000000000000000000cc",
+      now: () => NOW,
+      concurrent: 2,
+      maxWaiting: 10,
+      log: (line) => lines.push(line),
+      prepare: async (request) => ({ source: request.source, scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "eth" } }], notes: [] }),
+      settle: async (payment) => ({ success: true, transaction: `0x${"ef".repeat(32)}` as Hex, network: "eip155:4663", payer: payment.authorization.from }),
+      search: async (): Promise<SearchResult> => {
+        running++;
+        peak = Math.max(peak, running);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        running--;
+        return { found: true, exploitSource: "contract Exploit {}", tried: 1, durationMs: 50, surface: [] };
+      },
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const scenario = "pragma solidity 0.8.24;\ncontract Scenario { function target() external view returns (address) { return address(this); } }";
+      const headers = await Promise.all(Array.from({ length: 6 }, () => signPayment()));
+      const statuses = await Promise.all(headers.map(({ header }) =>
+        fetch(`${base}/v1/scan`, { method: "POST", headers: { "content-type": "application/json", "PAYMENT-SIGNATURE": header }, body: JSON.stringify({ source: scenario }) }).then((r) => r.status)));
+      expect(statuses).toEqual([200, 200, 200, 200, 200, 200]);
+      expect(peak).toBe(2);
+      expect(lines).toHaveLength(6);
+      expect(lines.join(" ")).not.toContain("Scenario");
+    } finally {
+      await new Promise((resolve) => server.close(() => resolve(undefined)));
+    }
+  });
+});

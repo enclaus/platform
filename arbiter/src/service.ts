@@ -1,8 +1,8 @@
 // The arbiter's HTTP service. Node's own http module, no framework.
 //
 //   GET  /health        liveness
-//   GET  /attestation   public keys + mode. SIMULATED until the enclave (session 3.8): then this
-//                       returns the Intel TDX quote whose report data binds these keys.
+//   GET  /attestation   public keys + mode. In TDX mode also the Intel TDX quote whose report data
+//                       binds these keys, dstack's event log and the deployed app-compose document.
 //   POST /check         { taskId, attempt, terms: SealedBox, exploit: SealedBox }
 //                       -> { verdict, signature, signer, details: SealedBox (to the requester) }
 //
@@ -11,7 +11,7 @@
 
 import { timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
-import { type Hex, keccak256, toHex } from "viem";
+import type { Hex } from "viem";
 import {
   type ArbiterMode,
   type SealedBox,
@@ -22,12 +22,14 @@ import {
   boxHash,
   commitmentOfTerms,
   openText,
+  reportDataOf,
   seal,
   validateTerms,
   verdictToJson,
   verdictTypedData,
 } from "@enclaus/core";
 import { type CheckInput, type Verdict as RunVerdict, checkTask } from "@enclaus/runner";
+import type { EnclaveQuote } from "./enclave.ts";
 import type { ArbiterKeys } from "./keys.ts";
 import { SettlementError, type SettlementStore, settle } from "./settle.ts";
 
@@ -37,6 +39,8 @@ export const ARBITER_VERSION = "0.1.0";
 export interface ServiceOptions {
   keys: ArbiterKeys;
   mode: ArbiterMode;
+  /** The enclave's quote over these keys; required in TDX mode. */
+  quote?: EnclaveQuote;
   /** RPC for fork-mode tasks (deployed contracts). Without it, fork tasks are refused. */
   rpcUrl?: string;
   /** Swappable for tests. */
@@ -69,14 +73,19 @@ export function createArbiterService(options: ServiceOptions): Server {
   let queue: Promise<unknown> = Promise.resolve();
   let waiting = 0;
 
+  if (options.mode === "TDX" && !options.quote) throw new Error("TDX mode needs the enclave quote");
   const attestation = () => ({
     mode: options.mode,
     version: ARBITER_VERSION,
     sealingPublicKey: options.keys.sealingPublicKey,
     signer: options.keys.signer.address,
-    // What the TDX quote's report data will commit to: both public keys, so neither can be swapped.
-    reportData: keccak256(toHex(`enclaus-arbiter:v1|${options.keys.sealingPublicKey}|${options.keys.signer.address.toLowerCase()}`)),
-    quote: null,
+    // What the TDX quote's report data commits to (first 32 of its 64 bytes): both public keys, so neither can be swapped.
+    reportData: reportDataOf(options.keys.sealingPublicKey, options.keys.signer.address),
+    quote: options.quote?.quote ?? null,
+    eventLog: options.quote?.eventLog ?? null,
+    appCompose: options.quote?.appCompose ?? null,
+    composeHash: options.quote?.composeHash ?? null,
+    appId: options.quote?.appId ?? null,
     note: options.mode === "SIMULATED" ? "SIMULATED: not running in an enclave. Do not seal real code to this key." : undefined,
   });
 

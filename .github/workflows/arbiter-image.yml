@@ -1,0 +1,33 @@
+# Builds the arbiter image in public and pushes it to ghcr.io/enclaus/arbiter. The enclave's compose
+# file pins the image by the digest this run prints, so anyone can match the running arbiter to this
+# source and this build log.
+name: arbiter-image
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["arbiter/**", "packages/core/**", "packages/runner/**", "packages/escrow/**", "package-lock.json"]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: arbiter/Dockerfile
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/enclaus/arbiter:latest
+            ghcr.io/enclaus/arbiter:${{ github.sha }}
+      - run: echo "image digest ${{ steps.build.outputs.digest }} (source ${{ github.sha }})" >> "$GITHUB_STEP_SUMMARY"

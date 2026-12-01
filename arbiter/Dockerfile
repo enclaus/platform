@@ -1,5 +1,5 @@
-# The arbiter image. The same image runs locally (SIMULATED) and, from session 3.8, inside an
-# Intel TDX enclave. Build from the repo root:
+# The arbiter image. The same image runs locally (ARBITER_MODE=SIMULATED) and inside an
+# Intel TDX enclave on Phala Cloud (ARBITER_MODE=TDX, arbiter/phala/docker-compose.yml). Build from the repo root:
 #   docker build -f arbiter/Dockerfile -t enclaus-arbiter .
 
 FROM node:24-bookworm-slim

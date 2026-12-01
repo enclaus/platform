@@ -22,7 +22,10 @@ import { type Payment, PaymentError, type PriceConfig, type SettleResult, encode
 
 export const VERSION = "0.1.0";
 const MAX_BODY_BYTES = 200_000;
-const MAX_WAITING = 2;
+/** Scans held at once (running + queued). Agents and evaluations send several requests together. */
+const DEFAULT_MAX_WAITING = 10;
+/** Scans that run side by side (each compiles and runs anvil; the server has 2 CPUs). */
+const DEFAULT_CONCURRENT = 2;
 
 export interface ServiceOptions {
   price: PriceConfig;
@@ -42,6 +45,12 @@ export interface ServiceOptions {
   prepare?: (request: ScanRequest) => Promise<Prepared>;
   maxCandidates?: number;
   timeBudgetMs?: number;
+  /** Scans held at once, running or queued; more get a 503 before any payment (default 10). */
+  maxWaiting?: number;
+  /** Scans run side by side (default 2). */
+  concurrent?: number;
+  /** One line per paid scan: outcome and timing only, never the source (default console.log). */
+  log?: (line: string) => void;
   now?: () => bigint;
 }
 
@@ -95,8 +104,23 @@ export function createScanService(options: ServiceOptions): Server {
   /** The holder price applies only to a wallet that holds enough tokens; any failure to check means full price. */
   const holds = async (wallet: string | undefined) =>
     Boolean(options.discount && wallet && isAddress(wallet) && (await options.discount.isHolder(wallet as Address).catch(() => false)));
-  let queue: Promise<unknown> = Promise.resolve();
+  const maxWaiting = options.maxWaiting ?? DEFAULT_MAX_WAITING;
+  const concurrent = Math.max(1, options.concurrent ?? DEFAULT_CONCURRENT);
+  const log = options.log ?? ((line: string) => console.log(line));
   let waiting = 0;
+  // A small slot pool: at most `concurrent` jobs run, the rest wait in arrival order.
+  let running = 0;
+  const parked: Array<() => void> = [];
+  async function inSlot<T>(work: () => Promise<T>): Promise<T> {
+    if (running >= concurrent) await new Promise<void>((resolve) => parked.push(resolve));
+    running++;
+    try {
+      return await work();
+    } finally {
+      running--;
+      parked.shift()?.();
+    }
+  }
 
   const info = () => ({
     name: "Kestrel scan API",
@@ -104,7 +128,7 @@ export function createScanService(options: ServiceOptions): Server {
     endpoint: scanUrl,
     price: { amount: options.price.amount.toString(), asset: options.price.asset, symbol: "USDG", decimals: 6, network: req402.network },
     payment: "x402 exact scheme (EIP-3009 transferWithAuthorization), settled by this server. Charged per scan, found or not.",
-    limits: { sourceCharacters: 100_000, candidates: maxCandidates, timeBudgetSeconds: timeBudgetMs / 1000, concurrent: 1, waiting: MAX_WAITING },
+    limits: { sourceCharacters: 100_000, candidates: maxCandidates, timeBudgetSeconds: timeBudgetMs / 1000, concurrent, waiting: maxWaiting },
     privacy: "The source is used in memory for the scan and never stored or logged. Scans run on our server, not in an enclave.",
     holderDiscount: options.discount
       ? { amount: options.discount.price.toString(), minTokens: options.discount.minTokens, token: options.discount.tokenSymbol, how: "Send header X-Payer: <your paying wallet> (or ?payer=) to get the holder price offer." }
@@ -152,7 +176,7 @@ export function createScanService(options: ServiceOptions): Server {
       if (req.method !== "POST") return send(res, 405, { error: "use POST" });
 
       const request = parseScanRequest(await readJson(req));
-      if (waiting >= MAX_WAITING) throw new HttpError(503, "busy: try again in a minute (nothing was charged)");
+      if (waiting >= maxWaiting) throw new HttpError(503, "busy: try again in a minute (nothing was charged)");
 
       const header = header1(req, "payment-signature") ?? header1(req, "x-payment");
       if (!header) {
@@ -168,21 +192,23 @@ export function createScanService(options: ServiceOptions): Server {
       await verifyOffChain(payment, effective, now());
 
       waiting++;
-      const job = queue.then(async () => {
-        // Prepare first: a contract that cannot be scanned is refused before any money moves.
-        let prepared: Prepared;
-        try {
-          prepared = await prepare(request);
-        } catch (error) {
-          if (error instanceof PrepareError) throw new HttpError(400, `${error.message} (nothing was charged)`);
-          throw error;
-        }
-        const settled = await options.settle(payment);
-        return { settled, result: await scan(prepared) };
-      });
-      queue = job.catch(() => undefined);
+      const received = Date.now();
       try {
-        const { settled, result } = await job;
+        const { settled, result } = await inSlot(async () => {
+          const started = Date.now();
+          // Prepare first: a contract that cannot be scanned is refused before any money moves.
+          let prepared: Prepared;
+          try {
+            prepared = await prepare(request);
+          } catch (error) {
+            if (error instanceof PrepareError) throw new HttpError(400, `${error.message} (nothing was charged)`);
+            throw error;
+          }
+          const settled = await options.settle(payment);
+          const result = await scan(prepared);
+          log(`scan found=${result.found} tried=${result.tried} chars=${request.source.length} waitedMs=${started - received} scanMs=${Date.now() - started}`);
+          return { settled, result };
+        });
         res.setHeader("PAYMENT-RESPONSE", encodeHeader(settled));
         res.setHeader("X-PAYMENT-RESPONSE", encodeHeader(settled));
         return send(res, 200, { ...result, payment: settled });

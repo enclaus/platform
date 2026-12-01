@@ -1,14 +1,17 @@
 // The Enclaus app on Cloudflare Workers (OpenNext), served on enclaus.dev (moved from the prototype 2026-11-30).
-// Secrets (wrangler secret put): SESSION_SECRET, ARBITER_URL, ARBITER_TOKEN, CHAIN_RPC_URL, ALLOWED_WALLETS.
+// Secrets (wrangler secret put): SESSION_SECRET, ARBITER_URL, ARBITER_TOKEN, CHAIN_RPC_URL, ALLOWED_WALLETS,
+// PHALA_API_KEY, PHALA_CVM_ID, ARBITER_COMPOSE_HASHES (the enclave arbiter; see lib/enclave.ts).
+// worker.ts wraps OpenNext's handler and adds the cron that stops the enclave when idle.
 {
   "name": "enclaus-app",
-  "main": ".open-next/worker.js",
+  "main": "worker.ts",
   "compatibility_date": "2026-11-30",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "d1_databases": [
     { "binding": "DB", "database_name": "enclaus-db", "database_id": "4eb5bae1-799a-47bc-ac67-ef31dddde8de", "migrations_dir": "migrations" }
   ],
   "workers_dev": false,
+  "triggers": { "crons": ["*/5 * * * *"] },
   "routes": [
     { "pattern": "enclaus.dev", "custom_domain": true }
   ],

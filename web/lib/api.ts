@@ -7,7 +7,11 @@ import { IllegalTransitionError, type SealedBox, boxHash } from "@enclaus/core";
 import { EscrowError } from "@enclaus/escrow";
 import { ConflictError, type TaskRow } from "./db";
 import { checkAccess } from "./access";
-import { optionalEnv, serverEnv } from "./env";
+import { appEnv, database } from "./env";
+import { type Attestation, ArbiterUnavailable, STARTING_MESSAGE, arbiterRequest, currentAttestation, wakeArbiter } from "./enclave";
+import { AttestationError } from "@enclaus/core";
+
+export type { Attestation };
 import { currentWallet } from "./session";
 
 export class ApiError extends Error {
@@ -52,28 +56,28 @@ export async function readJson<T>(request: Request, maxBytes = 1_500_000): Promi
   }
 }
 
-export interface Attestation {
-  mode: "SIMULATED" | "TDX";
-  sealingPublicKey: string;
-  signer: Address;
-  reportData: string;
-  quote: unknown;
-  note?: string;
-}
-
-/** A call to the arbiter, with the access token when one is configured. */
+/** A call to the arbiter (access token, timeout); null when it cannot be reached. */
 export function arbiterFetch(path: string, init: RequestInit = {}): Promise<Response | null> {
-  const token = optionalEnv("ARBITER_TOKEN");
-  const headers = new Headers(init.headers);
-  if (token) headers.set("authorization", `Bearer ${token}`);
-  return fetch(`${serverEnv("ARBITER_URL")}${path}`, { ...init, headers, cache: "no-store" }).catch(() => null);
+  return arbiterRequest(appEnv(), path, init);
 }
 
-/** The arbiter's published keys. The browser seals to `sealingPublicKey`; escrow attests come from `signer`. */
+/**
+ * Wakes the arbiter's enclave if it is stopped. Throws a 503 that says to retry when it was asleep:
+ * nothing (no attempt, no payment) is used by a call that stops here.
+ */
+export async function requireArbiterAwake(): Promise<void> {
+  if (!(await wakeArbiter(appEnv(), database()))) throw new ApiError(503, STARTING_MESSAGE);
+}
+
+/** The arbiter's published keys, verified against its enclave attestation. The browser seals to `sealingPublicKey`; escrow attests come from `signer`. */
 export async function arbiterAttestation(): Promise<Attestation> {
-  const response = await arbiterFetch("/attestation");
-  if (!response?.ok) throw new ApiError(503, "the arbiter is not reachable right now");
-  return response.json();
+  try {
+    return await currentAttestation(appEnv(), database());
+  } catch (error) {
+    if (error instanceof ArbiterUnavailable) throw new ApiError(503, error.message);
+    if (error instanceof AttestationError) throw new ApiError(503, `the arbiter's enclave attestation did not verify: ${error.message}; nothing will be sealed to it`);
+    throw error;
+  }
 }
 
 /** Checks a sealed box's shape and recipient, and returns its hash (the id it is stored under). */

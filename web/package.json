@@ -13,12 +13,13 @@
   },
   "dependencies": {
     "@enclaus/core": "*",
+    "@enclaus/escrow": "*",
     "@opennextjs/cloudflare": "1.20.19",
+    "@phala/dcap-qvl": "0.7.3",
     "next": "16.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "viem": "2.58.8",
-    "@enclaus/escrow": "*"
+    "viem": "2.58.8"
   },
   "devDependencies": {
     "@types/node": "24.19.4",

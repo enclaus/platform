@@ -9,8 +9,9 @@
   },
   "dependencies": {
     "@enclaus/core": "*",
+    "@enclaus/escrow": "*",
     "@enclaus/runner": "*",
-    "viem": "2.58.8",
-    "@enclaus/escrow": "*"
+    "@phala/dstack-sdk": "0.6.0",
+    "viem": "2.58.8"
   }
 }

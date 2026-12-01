@@ -34,3 +34,14 @@ export function database(): import("./db").Db {
   if (!db) throw new Error("D1 binding DB is not configured");
   return db as import("./db").Db;
 }
+
+/** All settings as one object (Cloudflare bindings first, then process.env), for code that also runs in the scheduled handler. */
+export function appEnv(): Record<string, unknown> {
+  let bindings: Record<string, unknown> = {};
+  try {
+    bindings = getCloudflareContext().env as Record<string, unknown>;
+  } catch {
+    // outside a request
+  }
+  return { ...process.env, ...bindings };
+}

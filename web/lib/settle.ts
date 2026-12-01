@@ -6,6 +6,8 @@
 import type { Db, TaskRow } from "./db";
 import { applyEvent, getTask } from "./db";
 import { arbiterFetch } from "./api";
+import { STARTING_MESSAGE, wakeArbiter } from "./enclave";
+import { appEnv } from "./env";
 
 export interface SettleOutcome {
   task: TaskRow;
@@ -20,6 +22,8 @@ export async function settleTask(db: Db, id: string): Promise<SettleOutcome> {
   if (task.state !== "checking" || task.winning_attempt === null || !task.agreement_id || !task.lock_tx) {
     return { task, pending: "this task has no condition-true verdict waiting to be paid" };
   }
+  // Only the enclave holds the key Bull accepts; if it is stopped, start it and retry later.
+  if (!(await wakeArbiter(appEnv(), db))) return { task, pending: STARTING_MESSAGE };
   const response = await arbiterFetch("/attest", {
     method: "POST",
     headers: { "content-type": "application/json" },

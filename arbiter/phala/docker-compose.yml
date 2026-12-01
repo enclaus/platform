@@ -1,0 +1,27 @@
+# The Enclaus arbiter on Phala Cloud (Intel TDX, dstack). Deployed with:
+#   phala deploy --compose arbiter/phala/docker-compose.yml -e <secrets env file> --instance-type tdx.medium
+# The sha256 of the app-compose document Phala builds from this file is the "compose hash" the app
+# and anyone else check in the enclave's attestation; it changes with every edit here, including the
+# image digest, so the image is pinned by digest (built in public by the arbiter-image workflow in
+# github.com/enclaus/platform). Secrets arrive as encrypted env vars that only the enclave can read:
+#   ARBITER_TOKEN          the app's access token for /check and /attest
+#   ARBITER_CHAIN_RPC_URL  Robinhood Chain RPC for settlement (attest + release)
+#   ARBITER_RPC_URL        RPC for tasks on deployed contracts (forks)
+services:
+  arbiter:
+    image: ghcr.io/enclaus/arbiter@sha256:IMAGE_DIGEST
+    restart: always
+    environment:
+      ARBITER_MODE: TDX
+      ARBITER_PORT: "8080"
+      ARBITER_KEY_FILE: /data/arbiter-keys.json
+      ARBITER_TOKEN: ${ARBITER_TOKEN}
+      ARBITER_CHAIN_RPC_URL: ${ARBITER_CHAIN_RPC_URL}
+      ARBITER_RPC_URL: ${ARBITER_RPC_URL}
+    ports:
+      - "8080:8080"
+    volumes:
+      - /var/run/dstack.sock:/var/run/dstack.sock
+      - arbiter-data:/data
+volumes:
+  arbiter-data:

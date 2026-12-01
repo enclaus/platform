@@ -73,6 +73,8 @@ const server = createScanService({
   settle: (payment) => settle(payment, price, publicClient, wallet),
   relayer: relayer.address,
   discount,
+  concurrent: Number(process.env.SCAN_CONCURRENT ?? 2),
+  maxWaiting: Number(process.env.SCAN_MAX_WAITING ?? 10),
 });
 const port = Number(process.env.SCAN_PORT ?? 8090);
 server.listen(port, () => console.log(`kestrel scan api ${VERSION} on :${port}; relayer ${relayer.address}; pay to ${price.payTo}; price ${price.amount} units; holder discount ${discount ? `${discount.price} units for ${discount.minTokens} ${discount.tokenSymbol}` : "off"}`));
