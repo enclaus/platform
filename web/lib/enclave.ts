@@ -91,7 +91,7 @@ export async function wakeArbiter(env: Env, db: Db): Promise<boolean> {
   return false;
 }
 
-export const STARTING_MESSAGE = "the arbiter's enclave was stopped and is starting now (a few minutes); nothing was used, try again shortly";
+export const STARTING_MESSAGE = "the arbiter's enclave was stopped and is starting now (about a minute); nothing was used, try again shortly";
 
 /** Scheduled: stops the enclave after ARBITER_IDLE_MINUTES without work. Never stops it mid-check. */
 export async function stopIdleArbiter(env: Env, db: Db): Promise<string> {
@@ -131,7 +131,7 @@ export async function currentAttestation(env: Env, db: Db): Promise<Attestation>
   const response = await arbiterRequest(env, "/attestation", {}, 6_000);
   if (!response?.ok) {
     if (last) return last;
-    if (onDemand(env)) await wakeArbiter(env, db);
+    if (onDemand(env) && !(await wakeArbiter(env, db))) throw new ArbiterUnavailable(STARTING_MESSAGE);
     throw new ArbiterUnavailable("the arbiter is not reachable right now");
   }
   const live = (await response.json()) as Attestation;

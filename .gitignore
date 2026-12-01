@@ -32,3 +32,8 @@ arbiter/.data/
 .fork-used
 packages/kestrel/.data/
 scan-api/.data/
+
+# Phala Cloud API token (read at deploy time, never committed)
+.phala-api-key
+# Secrets for the enclave arbiter deploy (never committed)
+arbiter/phala/.enclave.env

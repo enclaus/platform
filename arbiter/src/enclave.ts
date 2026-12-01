@@ -3,7 +3,11 @@
 // Keys: both keys are derived from dstack's key service for this app, so they exist only inside
 // the enclave, never on disk, and come back the same after a restart (the enclave is stopped when
 // idle and started for each task). Changing the app's code changes the published compose hash,
-// which verifiers check; it does not change the keys.
+// which verifiers check; it does not change the keys. Known limit: whoever controls the Phala app
+// (us) could deploy a different build to it, and that build would get the same keys (binding the
+// key path to the compose hash would not help: the build chooses the path). Upgrades are visible
+// to anyone who checks the attestation's compose hash; making them public by rule needs dstack's
+// on-chain KMS (a follow-up).
 //
 // Quote: one TDX quote whose report data is reportDataOf(keys), i.e. it binds both public keys. A
 // verifier checks Intel's signature on the quote, that its report data equals that hash, and that

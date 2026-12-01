@@ -4,7 +4,7 @@
 
 This walks through one task from the requester's side. You need a browser wallet (for example Rabby or MetaMask) on Robinhood Chain, USDG for the bounty and a little ETH for gas and the escrow fee.
 
-> **Pilot** Use test contracts only. The arbiter is simulated until the enclave release, and bounties are capped at 50 USDG.
+> **Pilot** The arbiter runs in an Intel TDX enclave and is started for each task, so a first check can take about a minute. Bounties are capped at 50 USDG while the escrow contract is unaudited.
 
 ## 1. Sign in
 

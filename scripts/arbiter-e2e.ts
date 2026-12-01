@@ -53,7 +53,7 @@ for (const name of CASES) {
     const expected = variant === "Vulnerable" ? "condition-true" : "condition-false";
     const signed = response.ok && (await verifyVerdict(verdictFromJson(body.verdict), body.signature, attestation.signer));
     const details = response.ok ? JSON.parse(await openText(body.details, requester.privateKey, `verdict:${taskId}:1`)) : undefined;
-    const ok = response.ok && body.verdict.outcome === expected && signed && body.verdict.mode === "SIMULATED" && details?.runs?.length === 2;
+    const ok = response.ok && body.verdict.outcome === expected && signed && body.verdict.mode === attestation.mode && details?.runs?.length === 2;
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"}  ${name.padEnd(17)} ${variant.padEnd(10)} -> ${response.ok ? body.verdict.outcome : `HTTP ${response.status} ${body.error}`}` +

@@ -123,7 +123,7 @@ export default async function Dashboard() {
           <div className="block__head"><h2>Arbiter</h2><Link className="eyebrow" href="/app/arbiter">Details</Link></div>
           {arbiter ? (
             <>
-              <span className="status status--wait">{arbiter.mode}</span>
+              <span className={arbiter.mode === "TDX" ? "status status--pass" : "status status--wait"}>{arbiter.mode === "TDX" ? "Intel TDX" : arbiter.mode}</span>
               <dl className="kv" style={{ marginTop: 12 }}>
                 <div><dt>Enclave</dt><dd>{arbiter.mode === "SIMULATED" ? "Not yet" : "Intel TDX"}</dd></div>
                 <div><dt>Signer</dt><dd>{arbiter.signer.slice(0, 6)}…{arbiter.signer.slice(-4)}</dd></div>

@@ -86,7 +86,7 @@ There are no cheat codes: the exploit can only do what a real contract can do. T
 
 - **Make the scenario realistic.** Seed the deposits, balances and roles a real attacker would find.
 - **Pick the narrowest condition** that captures the failure you fear. "Funds leave" is the most common.
-- **Use test values.** In the pilot the arbiter is simulated; do not paste a production contract.
+- **Keep bounties small.** The escrow contract is unaudited, so tasks are capped at 50 USDG.
 - **Give enough attempts.** Workers often need two or three tries on a real system.
 
 > **Later** Deployed contracts, checked on a fork of Robinhood Chain at a pinned block, come after the pilot together with an owner signature that proves you may test them.

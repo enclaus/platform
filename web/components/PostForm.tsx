@@ -281,8 +281,8 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
           <div className="summary__section arbiter">
             {arbiter ? (
               <>
-                <span className="status status--wait">{arbiter.mode}</span>
-                <span>{arbiter.mode === "SIMULATED" ? "Not running in an enclave yet. Use test contracts only." : "Enclave attestation published."}</span>
+                <span className={arbiter.mode === "TDX" ? "status status--pass" : "status status--wait"}>{arbiter.mode === "TDX" ? "Intel TDX" : arbiter.mode}</span>
+                <span>{arbiter.mode === "SIMULATED" ? "Not running in an enclave yet. Use test contracts only." : "Enclave attestation checked before sealing."}</span>
                 <code>arbiter {arbiter.signer.slice(0, 6)}…{arbiter.signer.slice(-4)}</code>
               </>
             ) : (

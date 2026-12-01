@@ -14,7 +14,7 @@ Privacy in Enclaus means a short, checkable list of who can read each thing. It 
 | Task summary, bounty, attempts, deadline | Anyone | Our database |
 | Wallets, amount, a hash committing to the terms | Anyone | The escrow agreement on Robinhood Chain |
 
-> **Pilot** Today the arbiter runs on our server, outside an enclave. In the pilot that means we could read what is sealed to the arbiter. Use test contracts. From the enclave release, your browser checks the enclave's proof (an Intel TDX quote) before it seals anything, and only code inside the enclave holds the arbiter's key.
+> **Enclave** The arbiter runs in an Intel TDX enclave on Phala Cloud. Its keys are made inside the enclave and never leave it. Before anything is sealed, Enclaus checks the enclave's attestation: Intel's signature on the quote, that it names these keys, and that it runs a published build. You can [check it yourself](https://github.com/enclaus/platform/blob/main/scripts/verify-arbiter.ts).
 
 ## Sealed boxes
 
@@ -61,4 +61,6 @@ The salt sits inside the sealed terms, so nobody can confirm a guess about your 
 - **Wallets are public.** The escrow shows who paid whom and how much.
 - **The approved worker sees everything in the task.** Approve workers you are willing to show the code to.
 - **A paid exploit is the worker's work.** Today it is sealed to the arbiter only; you see the verdict and the run details.
-- **The pilot arbiter is not in an enclave.** See the note above.
+- **Upgrades.** The arbiter's keys belong to its enclave app, not to one build: a new build we deploy gets the same keys. Each build's hash is in the attestation and only published builds are accepted, but this is not yet enforced on chain.
+- **Hardware and host trust.** You trust Intel TDX and Phala's key service and OS image.
+- **The scan API is not in an enclave.** It receives code in readable form on our server.

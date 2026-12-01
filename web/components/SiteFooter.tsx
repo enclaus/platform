@@ -41,7 +41,7 @@ export function SiteFooter() {
         </div>
       </div>
       <div className="site-footer__legal">
-        <span>Pilot · the arbiter is simulated until it runs in an enclave</span>
+        <span>Pilot · arbiter in an Intel TDX enclave · bounties up to 50 USDG</span>
         <span>Enclaus</span>
       </div>
     </footer>

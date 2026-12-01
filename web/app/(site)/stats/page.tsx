@@ -47,7 +47,7 @@ export default async function StatsPage() {
           </p>
         </div>
         <p className="stats__note">
-          <strong>Pilot</strong> Bounties are capped at 50 USDG and the arbiter is simulated.
+          <strong>Pilot</strong> Bounties are capped at 50 USDG while the escrow contract is unaudited. The arbiter runs in an Intel TDX enclave.
           {stats.excludesInternalWallets ? ` Tasks involving our own ${stats.excludesInternalWallets} test wallets are left out.` : ""}
         </p>
 
@@ -117,7 +117,7 @@ export default async function StatsPage() {
               <>
                 <span>Mode <b>{arbiter.mode}</b></span>
                 <span>Signer <b>{arbiter.signer}</b></span>
-                <span>{arbiter.mode === "SIMULATED" ? "Not running in an enclave yet" : "Enclave attestation published"}</span>
+                <span>{arbiter.mode === "SIMULATED" ? "Not running in an enclave yet" : "Intel TDX enclave, attestation verified"}</span>
               </>
             ) : (
               <span>Not reachable right now</span>

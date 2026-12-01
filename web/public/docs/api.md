@@ -30,16 +30,20 @@ The message must use the app's domain, chain id 4663, the nonce from the previou
 
 ### GET /api/arbiter
 
-The arbiter's public keys and mode.
+The arbiter's public keys and its enclave attestation, already verified by Enclaus (Intel DCAP signature, keys bound in the report data, event log replayed to RTMR3, published compose hash). Verify it yourself with `scripts/verify-arbiter.ts` in the public repo.
 
 ```json
 {
-  "mode": "SIMULATED",
+  "mode": "TDX",
   "sealingPublicKey": "<32 byte X25519 key, hex>",
   "signer": "0x...",
-  "reportData": "0x...",
-  "quote": null,
-  "note": "SIMULATED: not running in an enclave. Do not seal real code to this key."
+  "reportData": "0x<keccak256 of the two public keys, the first 32 bytes of the quote's report data>",
+  "quote": "<Intel TDX quote, hex>",
+  "eventLog": "<dstack event log, JSON text>",
+  "appCompose": "<the deployed app-compose document>",
+  "composeHash": "<sha256 of appCompose>",
+  "tcbStatus": "UpToDate",
+  "verifiedAt": 1796121300
 }
 ```
 
