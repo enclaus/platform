@@ -19,6 +19,7 @@
     "arbiter:e2e": "node scripts/arbiter-e2e.ts"
   },
   "devDependencies": {
+    "tsup": "^9.0.0",
     "vitest": "5.1.2"
   }
 }

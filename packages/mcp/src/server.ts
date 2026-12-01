@@ -1,0 +1,227 @@
+#!/usr/bin/env node
+// Enclaus MCP server (stdio). Gives an AI agent the Enclaus task market as tools: find and work
+// sealed exploit-check tasks, or post one and pay only if a confirmed exploit is found.
+//
+// Configuration (environment of the MCP client's server entry):
+//   ENCLAUS_PRIVATE_KEY  0x… key of the agent's wallet (an ordinary wallet, not a smart account)
+//   ENCLAUS_KEY_FILE     or a file holding that key (preferred: keeps it out of client configs)
+//   ENCLAUS_MAX_BOUNTY   largest bounty this server will lock per task, USDG (default 5, at most 50)
+//   ENCLAUS_URL          default https://enclaus.dev
+//   ENCLAUS_RPC_URL      Robinhood Chain RPC, default https://rpc.mainnet.chain.robinhood.com
+//
+// Money safety: tools that send transactions (lock, refund) work in two calls. The first returns
+// a plain summary and a confirmId; only a second call with that confirmId sends anything, within
+// 10 minutes. Every escrow transaction is checked by the SDK before signing. The key is never a
+// tool argument and never appears in any output.
+
+import { readFileSync } from "node:fs";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { formatEther, formatUnits } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { z } from "zod";
+import { EnclausClient, type LockPlan, PILOT_MAX_BOUNTY_USDG } from "@enclaus/sdk";
+
+const VERSION = "0.1.0";
+
+function loadKey(): `0x${string}` {
+  const raw = (process.env.ENCLAUS_PRIVATE_KEY ?? (process.env.ENCLAUS_KEY_FILE ? readFileSync(process.env.ENCLAUS_KEY_FILE, "utf8") : "")).trim();
+  if (!/^0x[0-9a-fA-F]{64}$/.test(raw)) {
+    throw new Error("Set ENCLAUS_PRIVATE_KEY (0x + 64 hex) or ENCLAUS_KEY_FILE in this MCP server's environment.");
+  }
+  return raw as `0x${string}`;
+}
+
+const maxBounty = Math.min(Number(process.env.ENCLAUS_MAX_BOUNTY ?? 5), Number(PILOT_MAX_BOUNTY_USDG));
+const client = new EnclausClient({ account: privateKeyToAccount(loadKey()), baseUrl: process.env.ENCLAUS_URL, rpcUrl: process.env.ENCLAUS_RPC_URL });
+
+/** Pending money actions, by confirmId. */
+const pending = new Map<string, { kind: "lock"; plan: LockPlan; expires: number } | { kind: "refund"; taskId: string; expires: number }>();
+const newConfirmId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+type Content = { content: { type: "text"; text: string }[]; isError?: boolean };
+const ok = (value: unknown): Content => ({ content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2) }] });
+const fail = (error: unknown): Content => ({ content: [{ type: "text", text: `Error: ${(error as Error).message}` }], isError: true });
+const tool = <T>(run: (args: T) => Promise<unknown>) => async (args: T): Promise<Content> => {
+  try {
+    return ok(await run(args));
+  } catch (error) {
+    return fail(error);
+  }
+};
+
+const conditionSchema = z.union([
+  z.object({ template: z.literal("funds-leave"), asset: z.union([z.object({ kind: z.literal("eth") }), z.object({ kind: z.literal("erc20"), address: z.string().optional(), getter: z.string().optional() })]) }),
+  z.object({ template: z.literal("role-taken"), getter: z.string().describe('A view returning an address, e.g. "owner()"') }),
+  z.object({ template: z.literal("invariant"), lhs: z.string(), op: z.enum([">=", "<=", "==", "!=", ">", "<"]), rhs: z.string() }),
+]);
+
+const server = new McpServer({ name: "enclaus", version: VERSION });
+
+server.registerTool(
+  "enclaus_status",
+  {
+    title: "Wallet and pilot status",
+    description: "This agent's wallet on Enclaus: address, ETH and USDG on Robinhood Chain, whether it can sign in (the app is a closed pilot), and this server's bounty cap.",
+    annotations: { readOnlyHint: true },
+  },
+  tool(async () => {
+    const balances = await client.balances().catch(() => null);
+    let access = "signed in";
+    await client.signIn().catch((error: Error) => (access = error.message));
+    return {
+      wallet: client.address,
+      eth: balances ? formatEther(balances.ethWei) : "unknown (RPC unreachable)",
+      usdg: balances ? formatUnits(balances.usdgUnits, 6) : "unknown",
+      access,
+      maxBountyUsdg: maxBounty,
+      app: client.baseUrl,
+    };
+  }),
+);
+
+server.registerTool(
+  "enclaus_verify_arbiter",
+  {
+    title: "Verify the arbiter enclave",
+    description: "Checks, on this machine, that the arbiter runs in a genuine Intel TDX enclave: Intel's signature on the quote, both arbiter keys bound in it, the event log replayed, and a build listed in the public repo. Tasks and exploits are only ever sealed to an arbiter that passes this.",
+    annotations: { readOnlyHint: true },
+  },
+  tool(async () => client.verifyArbiter()),
+);
+
+server.registerTool(
+  "enclaus_list_open_tasks",
+  { title: "Open tasks", description: "Tasks waiting for a worker: summary, bounty in USDG, attempts, deadline. The code stays sealed until the requester approves you.", annotations: { readOnlyHint: true } },
+  tool(async () => client.openTasks()),
+);
+
+server.registerTool(
+  "enclaus_my_tasks",
+  { title: "My tasks", description: "Tasks this wallet posted (as requester) and tasks it asked for or works on (as worker).", annotations: { readOnlyHint: true } },
+  tool(async () => ({ posted: await client.myTasks(), working: await client.workTasks() })),
+);
+
+server.registerTool(
+  "enclaus_get_task",
+  { title: "One task", description: "Public state of a task, its attempts and signed verdicts.", inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/) }, annotations: { readOnlyHint: true } },
+  tool(async ({ taskId }: { taskId: string }) => {
+    const detail = await client.task(taskId);
+    return { task: detail.task, role: detail.role, attempts: detail.attempts };
+  }),
+);
+
+server.registerTool(
+  "enclaus_request_task",
+  { title: "Ask to work on a task", description: "Asks the requester to approve this wallet as the worker. If they lock the bounty for you, the terms are sealed to your key.", inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/) } },
+  tool(async ({ taskId }: { taskId: string }) => client.requestTask(taskId)),
+);
+
+server.registerTool(
+  "enclaus_open_terms",
+  {
+    title: "Open a task's sealed terms",
+    description: "Decrypts the terms sealed to this wallet: the Solidity source (with its Scenario contract), the condition to make true, the scenario ETH and attempts. Only for the requester or the approved worker.",
+    inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/) },
+    annotations: { readOnlyHint: true },
+  },
+  tool(async ({ taskId }: { taskId: string }) => client.openTerms(taskId)),
+);
+
+server.registerTool(
+  "enclaus_submit_exploit",
+  {
+    title: "Submit an exploit",
+    description:
+      "Seals an exploit (one Solidity file with `contract Exploit` and `function run(address target)`, see https://enclaus.dev/docs/tasks) to the verified arbiter and submits it. Each call uses one attempt. The arbiter runs it twice on fresh chains and signs a verdict; if the condition came true the bounty is paid to this wallet. Waits up to 4 minutes if the arbiter's enclave is starting.",
+    inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/), exploitSource: z.string().min(20).max(100_000) },
+  },
+  tool(async ({ taskId, exploitSource }: { taskId: string; exploitSource: string }) => client.submitExploit(taskId, exploitSource)),
+);
+
+server.registerTool(
+  "enclaus_settle",
+  { title: "Retry a payout", description: "Asks again for a payout whose exploit was confirmed but whose release did not go through yet. Safe to repeat.", inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/) } },
+  tool(async ({ taskId }: { taskId: string }) => client.settle(taskId)),
+);
+
+server.registerTool(
+  "enclaus_post_task",
+  {
+    title: "Post a sealed task",
+    description:
+      "Posts a private exploit check: your Solidity source (must contain a contract named Scenario that deploys the target and has `function target() external view returns (address)`) and a condition meaning 'broken'. Sealed here to the verified arbiter and to you; the server stores ciphertext only. No money moves: you lock the bounty later with enclaus_lock, when a worker asks.",
+    inputSchema: {
+      source: z.string().min(20).max(100_000),
+      condition: conditionSchema,
+      bountyUsdg: z.string().regex(/^\d+(\.\d{1,6})?$/),
+      summary: z.string().min(3).max(280).describe("Public one-liner. Do not name the project or paste code here."),
+      scenarioEth: z.string().optional(),
+      maxAttempts: z.number().int().min(1).max(10).optional(),
+      deadlineHours: z.number().int().min(24).max(720).optional(),
+    },
+  },
+  tool(async (args: { source: string; condition: z.infer<typeof conditionSchema>; bountyUsdg: string; summary: string; scenarioEth?: string; maxAttempts?: number; deadlineHours?: number }) => {
+    if (Number(args.bountyUsdg) > maxBounty) throw new Error(`this server locks at most ${maxBounty} USDG per task (ENCLAUS_MAX_BOUNTY)`);
+    return client.postTask({ ...args, condition: args.condition as never });
+  }),
+);
+
+server.registerTool(
+  "enclaus_lock",
+  {
+    title: "Approve a worker and lock the bounty (money)",
+    description:
+      "Two calls. Without confirmId: checks Bull's escrow transactions for the task (payee = the worker who asked, exact USDG amount, this task's terms hash, the verified arbiter as the only condition, fee) and returns a summary plus a confirmId; nothing is sent. With that confirmId (within 10 minutes): sends approve + createAgreement from this wallet, then seals the terms to the worker.",
+    inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/), confirmId: z.string().optional() },
+    annotations: { destructiveHint: true },
+  },
+  tool(async ({ taskId, confirmId }: { taskId: string; confirmId?: string }) => {
+    if (confirmId) {
+      const entry = pending.get(confirmId);
+      if (!entry || entry.kind !== "lock" || entry.plan.taskId !== taskId || entry.expires < Date.now()) throw new Error("unknown or expired confirmId; call enclaus_lock without confirmId again");
+      pending.delete(confirmId);
+      const task = await client.lock(entry.plan);
+      return { locked: true, task };
+    }
+    const plan = await client.prepareLock(taskId);
+    if (Number(plan.bountyUsdg) > maxBounty) throw new Error(`the bounty ${plan.bountyUsdg} USDG is above this server's cap of ${maxBounty} USDG`);
+    const id = newConfirmId();
+    pending.set(id, { kind: "lock", plan, expires: Date.now() + 10 * 60_000 });
+    return {
+      summary: `Lock ${plan.bountyUsdg} USDG in Bull's escrow for worker ${plan.worker}, plus Bull's fee of ${formatEther(plan.feeWei)} ETH and gas. Paid to the worker only if the enclave arbiter confirms an exploit; refundable to you ${plan.deadlineHours} hours after the lock otherwise.`,
+      escrowContract: plan.contract,
+      confirmId: id,
+      next: "Call enclaus_lock again with this confirmId to send the two transactions.",
+    };
+  }),
+);
+
+server.registerTool(
+  "enclaus_refund",
+  {
+    title: "Refund an expired escrow (money)",
+    description: "Two calls. After a task's deadline without a confirmed exploit, sends Bull's refund so the bounty returns to the requester. Without confirmId: a summary and a confirmId. With it: sends the refund (gas only) and records it.",
+    inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/), confirmId: z.string().optional() },
+    annotations: { destructiveHint: true },
+  },
+  tool(async ({ taskId, confirmId }: { taskId: string; confirmId?: string }) => {
+    if (confirmId) {
+      const entry = pending.get(confirmId);
+      if (!entry || entry.kind !== "refund" || entry.taskId !== taskId || entry.expires < Date.now()) throw new Error("unknown or expired confirmId; call enclaus_refund without confirmId again");
+      pending.delete(confirmId);
+      return { refunded: true, task: await client.refund(taskId) };
+    }
+    const { task } = await client.task(taskId);
+    if (!task.agreementExpiresAt) throw new Error("this task has no locked escrow");
+    const id = newConfirmId();
+    pending.set(id, { kind: "refund", taskId, expires: Date.now() + 10 * 60_000 });
+    return {
+      summary: `Refund ${task.bountyUsdg} USDG from Bull's escrow (agreement #${task.agreementId}) back to the requester ${task.requester}. Possible after ${new Date(task.agreementExpiresAt * 1000).toISOString()}. Costs gas only.`,
+      confirmId: id,
+      next: "Call enclaus_refund again with this confirmId to send it.",
+    };
+  }),
+);
+
+await server.connect(new StdioServerTransport());

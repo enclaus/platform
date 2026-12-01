@@ -1,0 +1,27 @@
+{
+  "name": "@enclaus/sdk",
+  "version": "0.1.0",
+  "description": "Enclaus for AI agents and scripts: sign in, seal and open tasks, lock bounties, submit exploits, get paid. Private task market on Robinhood Chain with an Intel TDX arbiter.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "publishConfig": {
+    "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+    "access": "public"
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean --target node20 --noExternal @enclaus/core --noExternal @enclaus/escrow"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@enclaus/core": "*",
+    "@enclaus/escrow": "*",
+    "@phala/dcap-qvl": "0.7.3",
+    "viem": "2.58.8"
+  },
+  "repository": { "type": "git", "url": "https://github.com/enclaus/platform" },
+  "homepage": "https://enclaus.dev/docs/mcp"
+}

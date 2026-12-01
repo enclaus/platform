@@ -1,0 +1,138 @@
+// EnclausClient against an in-memory stand-in for enclaus.dev: the arbiter must verify locally
+// before anything is sealed to it, a posted task can be opened again by its requester, and a lock
+// plan is refused when the escrow transactions do not match the task.
+import { createHash } from "node:crypto";
+import { beforeEach, describe, expect, it } from "vitest";
+import { type Hex, encodeFunctionData, erc20Abi } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { type QuoteCheck, type SealedBox, generateKeyPair, openText, reportDataOf } from "@enclaus/core";
+import { AGREEMENT_ABI, BULL, USDG, expectedTermsHash } from "@enclaus/escrow";
+import { EnclausClient, EnclausError, parsePublishedBuilds } from "../src/index.ts";
+
+const BASE = "https://enclaus.test";
+const PUBLISHED = "https://published.test/PUBLISHED.md";
+const appCompose = '{"name":"enclaus-arbiter"}';
+const composeHash = createHash("sha256").update(appCompose).digest("hex");
+const sha384 = (...parts: Buffer[]) => createHash("sha384").update(Buffer.concat(parts)).digest();
+
+function runtimeEvent(name: string, payloadHex: string) {
+  const type = Buffer.alloc(4);
+  type.writeUInt32LE(0x08000001);
+  const digest = sha384(type, Buffer.from(":"), Buffer.from(name), Buffer.from(":"), Buffer.from(payloadHex, "hex"));
+  return { imr: 3, event_type: 0x08000001, digest: digest.toString("hex"), event: name, event_payload: payloadHex };
+}
+
+interface Fake {
+  arbiterKey: Awaited<ReturnType<typeof generateKeyPair>>;
+  signer: ReturnType<typeof privateKeyToAccount>;
+  quoteCheck: QuoteCheck;
+  published: string;
+  tasks: Map<string, { task: Record<string, unknown>; boxes: SealedBox[]; commitment: Hex }>;
+  tamperPayee: boolean;
+}
+let fake: Fake;
+
+async function setup() {
+  const arbiterKey = await generateKeyPair(true);
+  const signer = privateKeyToAccount(generatePrivateKey());
+  const events = [runtimeEvent("app-id", "11".repeat(20)), runtimeEvent("compose-hash", composeHash)];
+  let rtmr = Buffer.alloc(48);
+  for (const e of events) rtmr = sha384(rtmr, Buffer.from(e.digest, "hex"));
+  const reportData = new Uint8Array(64);
+  reportData.set(Buffer.from(reportDataOf(arbiterKey.publicKey, signer.address).slice(2), "hex"));
+  fake = {
+    arbiterKey,
+    signer,
+    quoteCheck: { status: "UpToDate", reportData, rtMr3: new Uint8Array(rtmr) },
+    published: `| Date | Compose hash |\n|---|---|\n| 2026-12-01 | \`${composeHash}\` | current |\n| 2026-11-30 (retired) | \`${"00".repeat(32)}\` | old |\n`,
+    tasks: new Map(),
+    tamperPayee: false,
+  };
+  (fake as Fake & { doc: unknown }).doc = { mode: "TDX", sealingPublicKey: arbiterKey.publicKey, signer: signer.address, quote: "00", eventLog: JSON.stringify(events), appCompose, composeHash };
+}
+
+const worker = "0x2222222222222222222222222222222222222222";
+
+/** A tiny stand-in for the app's API. */
+const fakeFetch: typeof fetch = async (input, init) => {
+  const url = String(input);
+  const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+  if (url === PUBLISHED) return new Response(fake.published);
+  const path = url.replace(BASE, "");
+  if (path === "/api/auth/nonce") return json({ nonce: "abcdef123456" }, 200, { "set-cookie": "enclaus_nonce=n; Path=/" });
+  if (path === "/api/auth/verify") return json({ ok: true }, 200, { "set-cookie": "enclaus_session=s; Path=/" });
+  if (path === "/api/arbiter") return json((fake as Fake & { doc: unknown }).doc);
+  const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+  if (path === "/api/tasks" && init?.method === "POST") {
+    const task = { id: body.id, state: "requested", requester: "me", worker, bountyUsdg: body.bountyUsdg, maxAttempts: body.maxAttempts, attemptsUsed: 0, summary: body.summary, deadlineHours: body.deadlineHours };
+    fake.tasks.set(body.id, { task, boxes: [body.terms.arbiter, body.terms.requester], commitment: body.commitment });
+    return json({ task });
+  }
+  const match = path.match(/^\/api\/tasks\/([0-9a-f]{16})(\/lock\/prepare)?$/);
+  const stored = match ? fake.tasks.get(match[1]) : undefined;
+  if (stored && !match![2]) return json({ task: stored.task, role: "requester", boxes: { terms: stored.boxes }, attempts: [] });
+  if (stored && match![2]) {
+    const amount = BigInt(Math.round(Number(stored.task.bountyUsdg) * 1e6));
+    const expiry = BigInt(Math.floor(Date.now() / 1000) + Number(stored.task.deadlineHours) * 3600);
+    const params = {
+      payee: fake.tamperPayee ? "0x9999999999999999999999999999999999999999" : worker,
+      asset: USDG,
+      amount,
+      expiry,
+      termsHash: expectedTermsHash(stored.commitment),
+      conditions: [{ kind: 1, target: fake.signer.address, data: "0x" as Hex, value: 0n }],
+    };
+    const quote = { feeWei: 150_000_000_000_000n, expiry: expiry - 3000n, sig: "0x1234" as Hex };
+    return json({
+      steps: [
+        { to: USDG, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [BULL.agreement, amount] }), value: "0" },
+        { to: BULL.agreement, data: encodeFunctionData({ abi: AGREEMENT_ABI, functionName: "createAgreement", args: [params as never, quote] }), value: quote.feeWei.toString() },
+      ],
+      workerKey: "ab".repeat(32),
+    });
+  }
+  return json({ error: "not found" }, 404);
+};
+
+const client = () => new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), baseUrl: BASE, publishedBuildsUrl: PUBLISHED, fetchImpl: fakeFetch, verifyQuote: async () => fake.quoteCheck });
+
+beforeEach(setup);
+
+describe("EnclausClient", () => {
+  it("reads only current builds from the published list", () => {
+    expect(parsePublishedBuilds(fake.published)).toEqual([composeHash]);
+  });
+
+  it("verifies the arbiter locally and refuses an unpublished build", async () => {
+    await expect(client().verifyArbiter()).resolves.toMatchObject({ composeHash, signer: fake.signer.address, tcbStatus: "UpToDate" });
+    fake.published = "| 2026-12-01 | `" + "11".repeat(32) + "` |";
+    await expect(client().verifyArbiter()).rejects.toThrow(/not a published/);
+  });
+
+  it("seals a new task to the verified arbiter and to the requester, who can open it again", async () => {
+    const me = client();
+    const task = await me.postTask({ source: "pragma solidity 0.8.24;\ncontract Scenario { function target() external view returns (address) { return address(this); } }", condition: { template: "role-taken", getter: "owner()" }, bountyUsdg: "1", summary: "Test task" });
+    const stored = fake.tasks.get(task.id)!;
+    const toArbiter = stored.boxes.find((box) => box.to === fake.arbiterKey.publicKey)!;
+    const opened = JSON.parse(await openText(toArbiter, fake.arbiterKey.privateKey, `task-terms:${task.id}`));
+    expect(opened).toMatchObject({ taskId: task.id, bountyUsdg: "1", condition: { template: "role-taken" } });
+    await expect(me.openTerms(task.id)).resolves.toMatchObject({ taskId: task.id });
+  });
+
+  it("refuses a bounty above the pilot cap before anything is sealed", async () => {
+    await expect(client().postTask({ source: "contract Scenario {}", condition: { template: "role-taken", getter: "owner()" }, bountyUsdg: "51", summary: "Too big" })).rejects.toThrow(/cap/);
+  });
+
+  it("accepts a lock plan that matches the task, and refuses one that pays someone else", async () => {
+    const me = client();
+    const task = await me.postTask({ source: "pragma solidity 0.8.24;\ncontract Scenario { function target() external view returns (address) { return address(this); } }", condition: { template: "role-taken", getter: "owner()" }, bountyUsdg: "1", summary: "Lock test" });
+    const plan = await me.prepareLock(task.id);
+    expect(plan).toMatchObject({ worker, bountyUsdg: "1", contract: BULL.agreement, feeWei: 150_000_000_000_000n });
+    fake.tamperPayee = true;
+    await expect(me.prepareLock(task.id)).rejects.toThrow(/payee/);
+  });
+
+  it("reports HTTP errors with their status", async () => {
+    await expect(client().task("0000000000000000")).rejects.toBeInstanceOf(EnclausError);
+  });
+});

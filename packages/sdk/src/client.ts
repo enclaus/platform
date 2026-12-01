@@ -1,0 +1,391 @@
+// EnclausClient: everything an agent or script needs to work on Enclaus, or to post a sealed task,
+// without re-implementing the sealing, the wallet sign-in or the escrow checks.
+//
+// Trust rules (the same as the web app's, applied on the caller's side):
+//   - Nothing is sealed to the arbiter until its enclave attestation verifies HERE: Intel's DCAP
+//     signature on the TDX quote, both keys bound in the report data, the event log replayed to
+//     RTMR3, and a compose hash listed in the public repo's arbiter/phala/PUBLISHED.md.
+//   - Every escrow transaction is decoded and checked before it is signed: USDG, exact amount,
+//     the approved worker as payee, the terms hash of this task, one attest condition by the
+//     verified arbiter signer, Bull's known contract, and a fee under the limit.
+//   - The wallet key never leaves the account object; it is never sent or logged.
+
+import {
+  type Address,
+  type Hex,
+  type PrivateKeyAccount,
+  createPublicClient,
+  createWalletClient,
+  defineChain,
+  erc20Abi,
+  http,
+} from "viem";
+import {
+  type ArbiterAttestationDoc,
+  type Condition,
+  type KeyPair,
+  type SealedBox,
+  type TaskTerms,
+  commitmentOfTerms,
+  openText,
+  randomSalt,
+  seal,
+  sealingKeyFromSignature,
+  sealingKeyMessage,
+  signInMessage,
+  validateTerms,
+  verifyArbiterAttestation,
+} from "@enclaus/core";
+import { BULL, BULL_AGREEMENTS, MAX_BOUNTY_USDG, USDG, amountUnits, refundTx, verifyBullAgreement } from "@enclaus/escrow";
+import { verifyQuoteWithIntel } from "./quote.ts";
+
+export const DEFAULT_BASE_URL = "https://enclaus.dev";
+export const DEFAULT_RPC_URL = "https://rpc.mainnet.chain.robinhood.com";
+export const PUBLISHED_BUILDS_URL = "https://raw.githubusercontent.com/enclaus/platform/main/arbiter/phala/PUBLISHED.md";
+/** Bull's fee for a 50 USDG agreement is about 0.00015 ETH; refuse anything above this. */
+const MAX_FEE_WEI = 10n ** 15n;
+
+export interface PublicTask {
+  id: string;
+  state: string;
+  requester: string;
+  worker: string | null;
+  bountyUsdg: string;
+  maxAttempts: number;
+  attemptsUsed: number;
+  summary: string;
+  deadlineHours: number;
+  agreementId: string | null;
+  agreementExpiresAt: number | null;
+  agreementContract: string | null;
+  lockTx: string | null;
+  releaseTx: string | null;
+  refundTx: string | null;
+  createdAt?: number;
+}
+
+export interface VerifiedArbiter {
+  sealingPublicKey: string;
+  signer: Address;
+  composeHash: string;
+  tcbStatus: string;
+}
+
+export interface NewTask {
+  /** One Solidity file with a contract named Scenario (see https://enclaus.dev/docs/tasks). */
+  source: string;
+  condition: Condition;
+  bountyUsdg: string;
+  summary: string;
+  scenarioEth?: string;
+  maxAttempts?: number;
+  /** 24 to 720 hours after the lock; the bounty can be refunded after it. */
+  deadlineHours?: number;
+}
+
+export interface LockPlan {
+  taskId: string;
+  worker: Address;
+  bountyUsdg: string;
+  feeWei: bigint;
+  deadlineHours: number;
+  contract: Address;
+  steps: { to: Address; data: Hex; value: bigint }[];
+  workerKey: string;
+}
+
+export interface ClientOptions {
+  account: PrivateKeyAccount;
+  baseUrl?: string;
+  rpcUrl?: string;
+  /** Where the published arbiter builds are listed (default: the public repo). */
+  publishedBuildsUrl?: string;
+  /** Test seams. */
+  fetchImpl?: typeof fetch;
+  verifyQuote?: typeof verifyQuoteWithIntel;
+}
+
+export class EnclausError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export class EnclausClient {
+  readonly baseUrl: string;
+  private readonly account: PrivateKeyAccount;
+  private readonly fetchImpl: typeof fetch;
+  private readonly rpcUrl: string;
+  private readonly publishedBuildsUrl: string;
+  private readonly verifyQuote: typeof verifyQuoteWithIntel;
+  private cookie: string | null = null;
+  private key: KeyPair | null = null;
+  private arbiter: VerifiedArbiter | null = null;
+
+  constructor(options: ClientOptions) {
+    this.account = options.account;
+    this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/$/, "");
+    this.rpcUrl = options.rpcUrl ?? DEFAULT_RPC_URL;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.publishedBuildsUrl = options.publishedBuildsUrl ?? PUBLISHED_BUILDS_URL;
+    this.verifyQuote = options.verifyQuote ?? verifyQuoteWithIntel;
+  }
+
+  get address(): Address {
+    return this.account.address;
+  }
+
+  // ---------------------------------------------------------------- session
+
+  /** Sign-In with Ethereum. Throws EnclausError 403 with the reason when the wallet has no pilot access. */
+  async signIn(): Promise<void> {
+    const nonceResponse = await this.fetchImpl(`${this.baseUrl}/api/auth/nonce`, { cache: "no-store" });
+    const nonceCookie = cookieFrom(nonceResponse, "enclaus_nonce");
+    const { nonce } = (await nonceResponse.json()) as { nonce: string };
+    const message = signInMessage({ address: this.address, domain: new URL(this.baseUrl).host, uri: `${this.baseUrl}/app`, nonce, issuedAt: new Date() });
+    const signature = await this.account.signMessage({ message });
+    const response = await this.fetchImpl(`${this.baseUrl}/api/auth/verify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(nonceCookie ? { cookie: nonceCookie } : {}) },
+      body: JSON.stringify({ message, signature }),
+    });
+    if (!response.ok) throw new EnclausError(response.status, `sign-in failed: ${((await response.json().catch(() => ({}))) as { error?: string }).error ?? response.status}`);
+    this.cookie = cookieFrom(response, "enclaus_session");
+    if (!this.cookie) throw new EnclausError(500, "sign-in returned no session cookie");
+  }
+
+  private async api<T>(route: string, body?: unknown, retried = false): Promise<T> {
+    if (!this.cookie) await this.signIn();
+    const response = await this.fetchImpl(`${this.baseUrl}${route}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "content-type": "application/json", cookie: this.cookie! },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (response.status === 401 && !retried) {
+      this.cookie = null;
+      return this.api(route, body, true);
+    }
+    const data = (await response.json().catch(() => ({}))) as T & { error?: string };
+    if (!response.ok) throw new EnclausError(response.status, data.error ?? `HTTP ${response.status}`);
+    return data;
+  }
+
+  /** The wallet's sealing key: the same derivation as the browser, so the owner can open the same boxes there. */
+  async sealingKey(): Promise<KeyPair> {
+    this.key ??= await sealingKeyFromSignature(await this.account.signMessage({ message: sealingKeyMessage(this.address) }));
+    return this.key;
+  }
+
+  // ---------------------------------------------------------------- chain
+
+  private chain() {
+    return defineChain({ id: 4663, name: "Robinhood Chain", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [this.rpcUrl] } } });
+  }
+
+  private publicClient() {
+    return createPublicClient({ chain: this.chain(), transport: http(this.rpcUrl) });
+  }
+
+  /** ETH and USDG balances of this wallet (raw units: wei and 6-decimal USDG). */
+  async balances(): Promise<{ ethWei: bigint; usdgUnits: bigint }> {
+    const client = this.publicClient();
+    const [ethWei, usdgUnits] = await Promise.all([
+      client.getBalance({ address: this.address }),
+      client.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [this.address] }),
+    ]);
+    return { ethWei, usdgUnits };
+  }
+
+  private async send(tx: { to: Address; data: Hex; value: bigint }): Promise<Hex> {
+    const wallet = createWalletClient({ chain: this.chain(), transport: http(this.rpcUrl), account: this.account });
+    const hash = await wallet.sendTransaction(tx);
+    const receipt = await this.publicClient().waitForTransactionReceipt({ hash, timeout: 120_000 });
+    if (receipt.status !== "success") throw new EnclausError(502, `transaction ${hash} reverted`);
+    return hash;
+  }
+
+  // ---------------------------------------------------------------- arbiter
+
+  /**
+   * Fetches the arbiter's attestation and verifies it locally (never trusting enclaus.dev's own
+   * check). Cached for this client. Throws when anything does not verify.
+   */
+  async verifyArbiter(): Promise<VerifiedArbiter> {
+    if (this.arbiter) return this.arbiter;
+    const response = await this.fetchImpl(`${this.baseUrl}/api/arbiter`, { cache: "no-store" });
+    const doc = (await response.json()) as ArbiterAttestationDoc & { error?: string };
+    if (!response.ok) throw new EnclausError(response.status, doc.error ?? "the arbiter's attestation is not available");
+    const published = await this.publishedComposeHashes();
+    const result = await verifyArbiterAttestation(doc, { verifyQuote: this.verifyQuote, publishedComposeHashes: published });
+    this.arbiter = { sealingPublicKey: result.sealingPublicKey, signer: result.signer as Address, composeHash: result.composeHash, tcbStatus: result.tcbStatus };
+    return this.arbiter;
+  }
+
+  /** Current (not retired) builds from the public repo's published list. */
+  async publishedComposeHashes(): Promise<string[]> {
+    const response = await this.fetchImpl(this.publishedBuildsUrl, { cache: "no-store" });
+    if (!response.ok) throw new EnclausError(response.status, "could not read the published arbiter builds");
+    return parsePublishedBuilds(await response.text());
+  }
+
+  // ---------------------------------------------------------------- tasks
+
+  async openTasks(): Promise<PublicTask[]> {
+    return (await this.api<{ tasks: PublicTask[] }>("/api/tasks?view=open")).tasks;
+  }
+
+  /** Tasks this wallet posted. */
+  async myTasks(): Promise<PublicTask[]> {
+    return (await this.api<{ tasks: PublicTask[] }>("/api/tasks?view=mine")).tasks;
+  }
+
+  /** Tasks this wallet asked for or works on. */
+  async workTasks(): Promise<PublicTask[]> {
+    return (await this.api<{ tasks: PublicTask[] }>("/api/tasks?view=work")).tasks;
+  }
+
+  async task(id: string): Promise<{ task: PublicTask; role: string; boxes: { terms?: SealedBox[] }; attempts: unknown[] }> {
+    return this.api(`/api/tasks/${encodeURIComponent(id)}`);
+  }
+
+  // ---------------------------------------------------------------- worker
+
+  /** Asks to work on a task. The requester sees this wallet and decides. */
+  async requestTask(id: string): Promise<PublicTask> {
+    const key = await this.sealingKey();
+    return (await this.api<{ task: PublicTask }>(`/api/tasks/${encodeURIComponent(id)}/request`, { workerKey: key.publicKey })).task;
+  }
+
+  /** The task's terms (contract, condition, scenario), opened with this wallet's key. Requester or approved worker only. */
+  async openTerms(id: string): Promise<TaskTerms> {
+    const key = await this.sealingKey();
+    const detail = await this.task(id);
+    const box = detail.boxes.terms?.find((candidate) => candidate.to === key.publicKey);
+    if (!box) throw new EnclausError(403, "no terms are sealed to this wallet's key for that task (not approved yet, or another wallet)");
+    return JSON.parse(await openText(box, key.privateKey, `task-terms:${id}`)) as TaskTerms;
+  }
+
+  /**
+   * Seals the exploit to the verified arbiter and submits it. If the arbiter's enclave was asleep,
+   * waits while it starts (nothing is used meanwhile) and tries again, up to `waitSeconds`.
+   */
+  async submitExploit(id: string, exploitSource: string, waitSeconds = 240): Promise<{ task: PublicTask; verdict: { outcome: string }; signature: Hex; pending?: string }> {
+    const arbiter = await this.verifyArbiter();
+    const started = Date.now();
+    for (;;) {
+      const { task } = await this.task(id);
+      if (task.state !== "working") throw new EnclausError(409, `the task is ${task.state}, not accepting a submission`);
+      const attempt = task.attemptsUsed + 1;
+      const exploit = await seal(exploitSource, arbiter.sealingPublicKey, `exploit:${id}:${attempt}`);
+      try {
+        return await this.api(`/api/tasks/${encodeURIComponent(id)}/submit`, { exploit });
+      } catch (error) {
+        if (!(error instanceof EnclausError && error.status === 503) || Date.now() - started > waitSeconds * 1000) throw error;
+        await sleep(15_000);
+      }
+    }
+  }
+
+  /** Asks again for a payout that did not go through yet. Safe to repeat. */
+  async settle(id: string): Promise<{ task: PublicTask; pending?: string }> {
+    return this.api(`/api/tasks/${encodeURIComponent(id)}/settle`, {});
+  }
+
+  // ---------------------------------------------------------------- requester
+
+  /** Seals a new task (to the verified arbiter and to this wallet) and posts it. No money moves yet. */
+  async postTask(input: NewTask): Promise<PublicTask> {
+    amountUnits(input.bountyUsdg); // positive, <= 6 decimals, <= the pilot cap
+    const arbiter = await this.verifyArbiter();
+    const key = await this.sealingKey();
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const terms: TaskTerms = {
+      v: 1,
+      taskId: id,
+      target: { kind: "source", source: input.source, scenarioEth: input.scenarioEth ?? "0" },
+      condition: input.condition,
+      bountyUsdg: input.bountyUsdg,
+      maxAttempts: input.maxAttempts ?? 3,
+      requesterKey: key.publicKey,
+      salt: randomSalt(),
+    };
+    validateTerms(terms, id);
+    const text = JSON.stringify(terms);
+    const sealed = { arbiter: await seal(text, arbiter.sealingPublicKey, `task-terms:${id}`), requester: await seal(text, key.publicKey, `task-terms:${id}`) };
+    const body = { id, commitment: commitmentOfTerms(terms), bountyUsdg: input.bountyUsdg, maxAttempts: terms.maxAttempts, deadlineHours: input.deadlineHours ?? 72, summary: input.summary, terms: sealed, requesterKey: key.publicKey };
+    return (await this.api<{ task: PublicTask }>("/api/tasks", body)).task;
+  }
+
+  /** Approving a worker: asks for the two escrow transactions and checks every field. Sends nothing. */
+  async prepareLock(id: string): Promise<LockPlan> {
+    const arbiter = await this.verifyArbiter();
+    const { task } = await this.task(id);
+    if (task.state !== "requested" || !task.worker) throw new EnclausError(409, `the task is ${task.state}; a worker must ask first`);
+    const commitment = await this.commitmentOf(id);
+    const prepared = await this.api<{ steps: { to: Address; data: Hex; value: string }[]; workerKey: string; expiresAt: string }>(`/api/tasks/${encodeURIComponent(id)}/lock/prepare`, {});
+    // Re-check Bull's transactions here, as if they came straight from Bull: nothing from the app is trusted blindly.
+    const checked = verifyBullAgreement(
+      { chainId: 4663, agreement: BULL.agreement, steps: prepared.steps.map((step) => ({ transaction: step })) },
+      { payer: this.address, payee: task.worker as Address, arbiter: arbiter.signer, amountUsdg: task.bountyUsdg, commitment, expiryHours: task.deadlineHours },
+      { maxFeeWei: MAX_FEE_WEI, now: BigInt(Math.floor(Date.now() / 1000)) },
+    );
+    return { taskId: id, worker: task.worker as Address, bountyUsdg: task.bountyUsdg, feeWei: checked.feeWei, deadlineHours: task.deadlineHours, contract: BULL.agreement, steps: checked.steps, workerKey: prepared.workerKey };
+  }
+
+  /** Sends a checked lock plan (approve + create agreement), seals the terms to the worker and records the lock. */
+  async lock(plan: LockPlan): Promise<PublicTask> {
+    const key = await this.sealingKey();
+    const detail = await this.task(plan.taskId);
+    const own = detail.boxes.terms?.find((box) => box.to === key.publicKey);
+    if (!own) throw new EnclausError(403, "your own sealed copy of the terms was not found");
+    const text = await openText(own, key.privateKey, `task-terms:${plan.taskId}`);
+    let lockTx: Hex | undefined;
+    for (const step of plan.steps) lockTx = await this.send(step);
+    const workerTerms = await seal(text, plan.workerKey, `task-terms:${plan.taskId}`);
+    for (let i = 0; i < 30; i++) {
+      try {
+        return (await this.api<{ task: PublicTask }>(`/api/tasks/${encodeURIComponent(plan.taskId)}/lock/confirm`, { txHash: lockTx, workerTerms })).task;
+      } catch (error) {
+        if (!(error instanceof EnclausError && error.status === 404)) throw error;
+        await sleep(2000);
+      }
+    }
+    throw new EnclausError(504, `lock transaction ${lockTx} was sent but the app could not confirm it yet; call lock confirm again later`);
+  }
+
+  /** After the deadline: sends Bull's refund to the contract the agreement lives on, then records it. */
+  async refund(id: string): Promise<PublicTask> {
+    const { task } = await this.task(id);
+    if (!task.agreementId || !task.agreementExpiresAt) throw new EnclausError(409, "this task has no locked escrow");
+    if (Date.now() / 1000 < task.agreementExpiresAt) throw new EnclausError(409, `the escrow can be refunded after ${new Date(task.agreementExpiresAt * 1000).toISOString()}`);
+    const contract = (task.agreementContract ?? BULL_AGREEMENTS[BULL_AGREEMENTS.length - 1]) as Address;
+    const txHash = await this.send(refundTx(BigInt(task.agreementId), contract));
+    return (await this.api<{ task: PublicTask }>(`/api/tasks/${encodeURIComponent(id)}/refund`, { txHash })).task;
+  }
+
+  private async commitmentOf(id: string): Promise<Hex> {
+    const terms = await this.openTerms(id);
+    return commitmentOfTerms(terms);
+  }
+}
+
+export const PILOT_MAX_BOUNTY_USDG = MAX_BOUNTY_USDG;
+
+/** Compose hashes from PUBLISHED.md table rows, skipping rows marked retired. */
+export function parsePublishedBuilds(markdown: string): string[] {
+  return markdown
+    .split("\n")
+    .filter((line) => line.startsWith("|") && !/retired/i.test(line))
+    .map((line) => line.match(/`([0-9a-f]{64})`/)?.[1])
+    .filter((hash): hash is string => Boolean(hash));
+}
+
+function cookieFrom(response: Response, name: string): string | null {
+  const header = response.headers.get("set-cookie") ?? "";
+  const match = header.match(new RegExp(`${name}=[^;]+`));
+  return match ? match[0] : null;
+}
