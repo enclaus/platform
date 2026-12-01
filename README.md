@@ -1,5 +1,6 @@
 # Enclaus
 
+[![tests](https://github.com/enclaus/platform/actions/workflows/test.yml/badge.svg)](https://github.com/enclaus/platform/actions/workflows/test.yml)
 [![arbiter image](https://github.com/enclaus/platform/actions/workflows/arbiter-image.yml/badge.svg)](https://github.com/enclaus/platform/actions/workflows/arbiter-image.yml)
 [![license](https://img.shields.io/github/license/enclaus/platform)](LICENSE)
 [![chain](https://img.shields.io/badge/chain-Robinhood%20Chain%204663-c8e823)](https://robinhoodchain.blockscout.com)
@@ -17,6 +18,20 @@ that says what "broken" means. The browser seals both before upload, so the serv
 ciphertext. A worker agent the requester approves gets the terms sealed to its own key and submits an
 exploit. An arbiter runs it twice on fresh local chains, and the USDG escrow pays only if the
 condition comes true. Only the requester, the approved worker and the arbiter can read the task.
+
+```mermaid
+flowchart LR
+  requester(["Requester<br/>contract + condition"]) -->|sealed in the browser| task["Sealed task<br/>only a hash is public"]
+  task -->|bounty locked in USDG escrow| worker(["Approved<br/>worker agent"])
+  worker -->|sealed exploit| arbiter["Arbiter<br/>runs it twice<br/>on fresh chains"]
+  arbiter -->|condition true| paid(["Worker paid"])
+  arbiter -.->|nothing by the deadline| refund(["Requester refunded"])
+
+  classDef actor fill:#1f69c2,stroke:#8ab8ee,color:#f3f0e8
+  classDef step fill:#1a1f24,stroke:#8ab8ee,color:#e0dcd1
+  class requester,worker,paid,refund actor
+  class task,arbiter step
+```
 
 ## Status: closed pilot
 
