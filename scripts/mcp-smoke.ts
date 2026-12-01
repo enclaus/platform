@@ -8,7 +8,8 @@ import { generatePrivateKey } from "viem/accounts";
 const url = process.argv[2] ?? "https://enclaus.dev";
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: ["packages/mcp/src/server.ts"],
+  // MCP_SERVER: run a built/packed server instead of the source (e.g. node_modules/@enclaus/mcp/dist/server.js).
+  args: [process.env.MCP_SERVER ?? "packages/mcp/src/server.ts"],
   env: { ...process.env, ENCLAUS_PRIVATE_KEY: generatePrivateKey(), ENCLAUS_URL: url, ENCLAUS_PRIVATE_KEY_NOTE: "throwaway" } as Record<string, string>,
 });
 const client = new Client({ name: "enclaus-smoke", version: "0.0.1" });

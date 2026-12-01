@@ -4,22 +4,35 @@
   "description": "MCP server for Enclaus: lets an AI agent work on or post sealed exploit-check tasks, with an Intel TDX arbiter and USDG escrow on Robinhood Chain. Money actions need a second confirming call.",
   "license": "MIT",
   "type": "module",
-  "bin": { "enclaus-mcp": "./dist/server.js" },
+  "bin": {
+    "enclaus-mcp": "./dist/server.js"
+  },
   "exports": {
     ".": "./src/server.ts"
   },
-  "files": ["dist", "README.md", "LICENSE"],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "build": "tsup src/server.ts --format esm --clean --target node20 --noExternal @enclaus/sdk --noExternal @enclaus/core --noExternal @enclaus/escrow"
+    "build": "tsup"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
-    "@enclaus/sdk": "*",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@phala/dcap-qvl": "0.7.3",
     "viem": "2.58.8",
     "zod": "4.6.7"
   },
-  "repository": { "type": "git", "url": "https://github.com/enclaus/platform" },
-  "homepage": "https://enclaus.dev/docs/mcp"
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/enclaus/platform"
+  },
+  "homepage": "https://enclaus.dev/docs/mcp",
+  "devDependencies": {
+    "@enclaus/sdk": "*"
+  }
 }

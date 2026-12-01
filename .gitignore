@@ -41,3 +41,6 @@ arbiter/phala/.enclave.env
 # Telegram bot token for alerts (never committed)
 .telegram-bot-token
 .telegram-chat-id
+
+# npm publish token (never committed)
+.npm-token

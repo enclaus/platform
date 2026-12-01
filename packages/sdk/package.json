@@ -5,23 +5,38 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "publishConfig": {
-    "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
     "access": "public"
   },
-  "files": ["dist", "README.md", "LICENSE"],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --clean --target node20 --noExternal @enclaus/core --noExternal @enclaus/escrow"
+    "build": "tsup"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
-    "@enclaus/core": "*",
-    "@enclaus/escrow": "*",
     "@phala/dcap-qvl": "0.7.3",
     "viem": "2.58.8"
   },
-  "repository": { "type": "git", "url": "https://github.com/enclaus/platform" },
-  "homepage": "https://enclaus.dev/docs/mcp"
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/enclaus/platform"
+  },
+  "homepage": "https://enclaus.dev/docs/mcp",
+  "devDependencies": {
+    "@enclaus/core": "*",
+    "@enclaus/escrow": "*"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts"
 }
