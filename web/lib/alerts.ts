@@ -20,6 +20,7 @@ export const GAS_WALLETS: Record<string, `0x${string}`> = {
   "arbiter signer": "0x1ae6224CFF15994Ed0df927C52e022Ee070Ac254",
   "scan relayer": "0xBAcc7291214de70ca00d2Fc0ac14374AFCF631D1",
   "reputation writer": "0x605F7c796158a284Bb145D0d9E242Cd9fAcC8143",
+  "starter requester": "0x31980E39d8Eb56F2C6407d926D320e221d431880",
 };
 
 export interface Finding {
@@ -58,6 +59,11 @@ export async function findProblems(env: Env, db: Db, options: { hourly: boolean;
       found.push({ key: "enclave-slow", message: "The arbiter enclave has been starting for over 10 minutes." });
     }
     if (!state) found.push({ key: "phala-api", message: "Phala's API did not answer (state of the arbiter enclave unknown)." });
+  }
+
+  const interrupted = await db.prepare("SELECT key FROM arbiter_state WHERE key LIKE 'starter-lock:%' AND value = 'sending'").all<{ key: string }>();
+  if (interrupted.results.length) {
+    found.push({ key: "starter-lock", message: `A starter-task lock was interrupted while sending (${interrupted.results.map((row) => row.key.slice(13)).join(", ")}). Check the requester wallet's last transactions before anything else is sent.` });
   }
 
   const stuck = await db

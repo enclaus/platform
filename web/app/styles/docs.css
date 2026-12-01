@@ -49,6 +49,8 @@
 .docs__body pre { margin: var(--space-4) 0; padding: var(--space-4); overflow-x: auto; scrollbar-color: var(--hairline) transparent; scrollbar-width: thin; background: #121617; border: 1px solid var(--hairline); border-radius: 6px; }
 .docs__body pre code { padding: 0; background: none; border: 0; font-size: 13px; line-height: 1.6; color: var(--cream); word-break: normal; }
 .docs__body table { width: 100%; margin: var(--space-4) 0; border-collapse: collapse; font-size: 14px; }
+/* Full addresses and transaction hashes in tables wrap instead of widening the page. */
+.docs__body td a, .docs__body td code { overflow-wrap: anywhere; }
 .docs__body th { padding: 10px 12px; text-align: left; font: 400 11px/1.2 var(--font-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--hairline); }
 .docs__body td { padding: 10px 12px; border-bottom: 1px solid var(--hairline-soft); color: var(--cream); vertical-align: top; }
 .docs__body blockquote { margin: var(--space-5) 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--hairline); background: var(--panel); }

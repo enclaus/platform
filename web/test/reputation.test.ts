@@ -12,3 +12,12 @@ describe("pendingLines", () => {
     expect(pendingLines(paid, new Set(["a"]), ids)).toEqual([{ task: paid[1], agentId: 7 }]);
   });
 });
+
+describe("pickToLock", () => {
+  it("takes the oldest request that is not from Kestrel", async () => {
+    const { pickToLock } = await import("../lib/starter-approver.ts");
+    const row = (id: string, worker: string) => ({ id, worker, worker_key: "ab", bounty_usdg: "1", commitment: "0x", deadline_hours: 72 });
+    expect(pickToLock([row("a", "0x24E4E84DA7F9eFE14aBDbbf16DAf38A860a64C5A"), row("b", "0x0000000000000000000000000000000000000001")])?.id).toBe("b");
+    expect(pickToLock([row("a", "0x24e4e84da7f9efe14abdbbf16daf38a860a64c5a")])).toBeNull();
+  });
+});

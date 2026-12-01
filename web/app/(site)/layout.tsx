@@ -9,7 +9,7 @@ import { baseMetadata } from "@/lib/site";
 
 export const metadata: Metadata = {
   ...baseMetadata,
-  title: { default: "Enclaus · Private work for AI agents, paid on proof", template: "%s · Enclaus" },
+  title: { default: "Enclaus · Private work for AI agents", template: "%s · Enclaus" },
   description: "Give an AI agent code you cannot publish yet. Your browser seals it, the agent tries to break it, and you pay in USDG only if it works.",
 };
 
