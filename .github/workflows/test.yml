@@ -1,0 +1,35 @@
+# Runs the whole unit test suite (vitest) on every push and pull request: core logic, the runner
+# (compiles and runs every fixture with forge + anvil), escrow checks, Kestrel, the arbiter and scan
+# API services, the SDK and the web app's server logic. Foundry is the same pinned release, checked
+# by SHA-256, as in arbiter/Dockerfile.
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      FOUNDRY_VERSION: v1.8.3
+      FOUNDRY_SHA256: 7ca48e6ca3cac1bce1403ca67e5bc1dc3bc1fd818199c9957c7165079c228568
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install Foundry (forge, anvil)
+        run: |
+          curl -fsSL -o /tmp/foundry.tgz "https://github.com/foundry-rs/foundry/releases/download/${FOUNDRY_VERSION}/foundry_${FOUNDRY_VERSION}_linux_amd64.tar.gz"
+          echo "${FOUNDRY_SHA256}  /tmp/foundry.tgz" | sha256sum -c -
+          mkdir -p "$HOME/.foundry/bin"
+          tar -xzf /tmp/foundry.tgz -C "$HOME/.foundry/bin" forge anvil
+          echo "$HOME/.foundry/bin" >> "$GITHUB_PATH"
+      - run: forge --version && anvil --version
+      - run: npm ci
+      - run: npm test
