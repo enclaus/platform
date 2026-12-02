@@ -8,6 +8,7 @@ import { TaskLiveRefresh } from "@/components/TaskLiveRefresh";
 import { isWallet, publicTask } from "@/lib/api";
 import { type TaskRow, getTask } from "@/lib/db";
 import { database } from "@/lib/env";
+import { firstLookEnds, firstLookRules, firstLookViewer, heldBackFrom, utcClock } from "@/lib/first-look";
 import { currentWallet } from "@/lib/session";
 import { EXPLORER, deadlineText, shortAddress, usdg } from "@/lib/task-view";
 
@@ -69,6 +70,13 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   const role = wallet && isWallet(task.requester, wallet) ? "requester" : wallet && isWallet(task.worker, wallet) ? "worker" : "viewer";
   const attempts = (await db.prepare("SELECT attempt, outcome, created_at FROM attempts WHERE task_id = ? ORDER BY attempt").bind(id).all<AttemptRow>()).results;
   const steps = lifecycle(task, attempts);
+  // First look: holders (and the requester) can ask now; everyone else sees when it opens.
+  const rules = firstLookRules();
+  const now = Math.floor(Date.now() / 1000);
+  const ends = firstLookEnds(task, rules);
+  const firstLook = ends !== null && ends > now && role === "viewer"
+    ? { until: utcClock(ends), heldBack: heldBackFrom(task, rules, await firstLookViewer(wallet, rules), now) }
+    : null;
 
   return (
     <>
@@ -120,7 +128,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
           ) : null}
         </div>
         <aside>
-          <TaskActions task={publicTask(task)} role={role} wallet={wallet} paymentPending={task.state === "checking" && task.winning_attempt !== null} />
+          <TaskActions task={publicTask(task)} role={role} wallet={wallet} paymentPending={task.state === "checking" && task.winning_attempt !== null} firstLook={firstLook} />
         </aside>
       </div>
     </>

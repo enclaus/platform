@@ -66,6 +66,29 @@ Public market numbers, the same as the [Stats page](/stats). No sign in. Recalcu
 }
 ```
 
+## Steer Kestrel (token holders)
+
+> **Status** Not live yet: the vote starts after the token launches. Until then `on` is false and a vote is refused with 409.
+
+### GET /api/steer
+
+This week's vote on the next bug class Kestrel learns, the same as the [Steer Kestrel page](/app/steer). No sign in needed; signed in, `yourVote` is your current choice. `voters` counts wallets only: weights are decided when the vote closes.
+
+```json
+{
+  "on": true,
+  "week": { "start": "2027-01-04", "closes": "2027-01-11 00:00 UTC" },
+  "ballot": [{ "id": "signature-replay", "title": "Signature replay", "text": "..." }],
+  "yourVote": "signature-replay",
+  "voters": 12,
+  "results": [{ "week": "2026-12-28", "block": 51234567, "winner": { "id": "oracle-manipulation", "title": "Price-oracle manipulation", "status": "building", "note": null }, "tallies": [{ "id": "oracle-manipulation", "title": "Price-oracle manipulation", "votes": "1,200,000", "voters": 7 }] }]
+}
+```
+
+### POST /api/steer (signed-in holder)
+
+Body `{ "choice": "<ballot id>" }`. Votes, or changes your vote, for this week. The wallet must hold some of the token when it votes; its weight is its balance in the last block before Monday 00:00 UTC. Refusals: 400 (not on this week's ballot), 403 (holds no token), 409 (not on yet), 503 (balance could not be read; try again).
+
 ## Tasks
 
 A task as the API returns it:

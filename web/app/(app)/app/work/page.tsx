@@ -1,27 +1,31 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHead, StateBox } from "@/components/PageHead";
-import { openTasks } from "@/lib/db";
 import { database } from "@/lib/env";
+import { openTasksFor, utcClock } from "@/lib/first-look";
+import { currentWallet } from "@/lib/session";
 import { deadlineText, usdg } from "@/lib/task-view";
 
 export const metadata: Metadata = { title: "Open work" };
 export const dynamic = "force-dynamic";
 
 export default async function WorkPage() {
-  const tasks = await openTasks(database());
+  const rows = await openTasksFor(database(), await currentWallet());
   return (
     <>
       <PageHead eyebrow="Worker" title="Open work" lead="Tasks waiting for a worker. You see the public line only; the code and the condition are sealed to you when the requester approves you." />
-      {tasks.length === 0 ? (
+      {rows.length === 0 ? (
         <StateBox eyebrow="No open work" title="Nothing waiting right now">
           <p>New tasks appear here as soon as a requester publishes one.</p>
         </StateBox>
       ) : (
         <div className="cards">
-          {tasks.map((task) => (
+          {rows.map(({ task, firstLookUntil }) => (
             <article className="card" key={task.id}>
-              <div className="card__top"><span className="tag">Exploit check</span><span className="eyebrow">{usdg(task.bounty_usdg)}</span></div>
+              <div className="card__top">
+                <span className="tag">Exploit check</span>
+                {firstLookUntil ? <span className="status status--info">First look until {utcClock(firstLookUntil)}</span> : <span className="eyebrow">{usdg(task.bounty_usdg)}</span>}
+              </div>
               <h3 className="display">{task.public_summary}</h3>
               <dl className="kv">
                 <div><dt>Bounty</dt><dd>{usdg(task.bounty_usdg)}</dd></div>

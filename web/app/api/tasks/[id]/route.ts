@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { ApiError, isWallet, publicTask, route } from "@/lib/api";
 import { boxesOf, getTask } from "@/lib/db";
 import { database } from "@/lib/env";
+import { firstLookEnds, firstLookRules } from "@/lib/first-look";
 import { currentWallet } from "@/lib/session";
 
 export const GET = route(async (_request: Request, { params }: { params: Promise<{ id: string }> }) => {
@@ -22,5 +23,8 @@ export const GET = route(async (_request: Request, { params }: { params: Promise
     boxes.terms = (await boxesOf(db, id, "terms", task.worker_key!)).map((b) => JSON.parse(b.body));
   }
   const attempts = (await db.prepare("SELECT attempt, worker, outcome, verdict_json, signature, created_at FROM attempts WHERE task_id = ? ORDER BY attempt").bind(id).all()).results;
-  return NextResponse.json({ task: publicTask(task), role: isRequester ? "requester" : isWorker ? "worker" : "viewer", boxes, attempts });
+  // First look: while set and in the future, only token holders (and the requester) can ask for it.
+  const ends = firstLookEnds(task, firstLookRules());
+  const firstLookUntil = ends !== null && ends > Math.floor(Date.now() / 1000) ? ends : null;
+  return NextResponse.json({ task: { ...publicTask(task), firstLookUntil }, role: isRequester ? "requester" : isWorker ? "worker" : "viewer", boxes, attempts });
 });

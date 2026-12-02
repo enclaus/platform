@@ -6,7 +6,8 @@ import { PageHead, StateBox } from "@/components/PageHead";
 import { StatusBadge } from "@/components/StatusBadge";
 import { TaskTable } from "@/components/TaskTable";
 import { type Attestation, arbiterAttestation } from "@/lib/api";
-import { type TaskRow, openTasks, tasksForWorker, tasksOf } from "@/lib/db";
+import { type TaskRow, tasksForWorker, tasksOf } from "@/lib/db";
+import { openTasksFor } from "@/lib/first-look";
 import { database } from "@/lib/env";
 import { currentWallet } from "@/lib/session";
 
@@ -45,7 +46,7 @@ export default async function Dashboard() {
   const db = database();
 
   if (!wallet) {
-    const open = await openTasks(db);
+    const open = (await openTasksFor(db, null)).map((row) => row.task); // signed out: first-look tasks stay hidden
     return (
       <>
         <PageHead eyebrow="Requester and worker" title="Dashboard" />

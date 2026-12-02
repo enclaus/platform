@@ -38,7 +38,8 @@ export function accessRules(): AccessRules {
 
 const erc20 = parseAbi(["function balanceOf(address) view returns (uint256)", "function decimals() view returns (uint8)", "function symbol() view returns (string)"]);
 
-async function tokenFacts(token: Address, holder: Address): Promise<TokenFacts | null> {
+/** The holder's balance and the token's symbol/decimals, or null when the chain cannot be read. */
+export async function tokenFacts(token: Address, holder: Address): Promise<TokenFacts | null> {
   try {
     const client = chainClient();
     const [symbol, decimals, balance] = await Promise.all([

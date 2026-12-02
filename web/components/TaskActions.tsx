@@ -23,7 +23,8 @@ interface Detail {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function TaskActions({ task, role, wallet, paymentPending }: { task: PublicTask; role: Role; wallet: Address | null; paymentPending: boolean }) {
+/** firstLook: set while the task is open to token holders only; `heldBack` = this viewer must wait until `until`. */
+export function TaskActions({ task, role, wallet, paymentPending, firstLook = null }: { task: PublicTask; role: Role; wallet: Address | null; paymentPending: boolean; firstLook?: { until: string; heldBack: boolean } | null }) {
   const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -150,7 +151,9 @@ export function TaskActions({ task, role, wallet, paymentPending }: { task: Publ
   );
 
   let actions: React.ReactNode = null;
-  if (signedOut) {
+  if (signedOut && task.state === "open" && firstLook) {
+    actions = <p className="hint">First look for token holders: every wallet can ask for this task from {firstLook.until}. Holders can sign in (sidebar) to ask now. <a href="/docs/token">How first look works</a></p>;
+  } else if (signedOut) {
     actions = <p className="hint">Sign in with your wallet (sidebar) to request this task or to act on your own.</p>;
   } else if (role === "requester") {
     actions = (
@@ -195,9 +198,12 @@ export function TaskActions({ task, role, wallet, paymentPending }: { task: Publ
         {task.state === "exhausted" ? <p className="hint">No attempts left. The bounty returns to the requester after the deadline.</p> : null}
       </>
     );
+  } else if (task.state === "open" && firstLook?.heldBack) {
+    actions = <p className="hint">First look for token holders: every wallet can ask for this task from {firstLook.until}. <a href="/docs/token">How first look works</a></p>;
   } else if (task.state === "open") {
     actions = (
       <>
+        {firstLook ? <span className="status status--info">First look for holders until {firstLook.until}</span> : null}
         <p className="hint">Asking shares your wallet with the requester. You see the sealed terms only after they approve you.</p>
         {button("Request this task", request)}
       </>

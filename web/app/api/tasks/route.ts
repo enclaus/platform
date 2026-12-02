@@ -1,16 +1,22 @@
-// GET  /api/tasks?view=open|mine|work   lists public task metadata
+// GET  /api/tasks?view=open|mine|work   lists public task metadata (open: new tasks show to token holders first)
 // POST /api/tasks                       creates and publishes a sealed task (requester)
 import { NextResponse } from "next/server";
 import { amountUnits } from "@enclaus/escrow";
 import { checkPostLimits } from "@/lib/limits";
 import { ApiError, arbiterAttestation, checkBox, publicTask, readJson, requireWallet, route } from "@/lib/api";
-import { addBox, applyEvent, createTask, openTasks, tasksForWorker, tasksOf } from "@/lib/db";
+import { addBox, applyEvent, createTask, tasksForWorker, tasksOf } from "@/lib/db";
+import { openTasksFor } from "@/lib/first-look";
+import { currentWallet } from "@/lib/session";
 import { database } from "@/lib/env";
 
 export const GET = route(async (request: Request) => {
   const view = new URL(request.url).searchParams.get("view") ?? "open";
   const db = database();
-  if (view === "open") return NextResponse.json({ tasks: (await openTasks(db)).map(publicTask) });
+  if (view === "open") {
+    // Holders (first look) also get tasks still closed to everyone else, with the time they open.
+    const rows = await openTasksFor(db, await currentWallet());
+    return NextResponse.json({ tasks: rows.map(({ task, firstLookUntil }) => ({ ...publicTask(task), firstLookUntil })) });
+  }
   const wallet = await requireWallet();
   if (view === "mine") return NextResponse.json({ tasks: (await tasksOf(db, wallet)).map(publicTask) });
   if (view === "work") return NextResponse.json({ tasks: (await tasksForWorker(db, wallet)).map(publicTask) });
