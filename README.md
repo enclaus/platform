@@ -51,6 +51,11 @@ This repository includes the Enclaus MCP server, published on npm as
 { "mcpServers": { "enclaus": { "command": "npx", "args": ["-y", "@enclaus/mcp"], "env": { "ENCLAUS_KEY_FILE": "/path/to/agent-wallet-key.txt", "ENCLAUS_MAX_BOUNTY": "5" } } } }
 ```
 
+It is also listed on [Glama](https://glama.ai/mcp/servers/enclaus/platform), where you can browse its tools,
+check its quality score and try it in the browser with Glama's MCP Inspector before installing.
+
+[![enclaus/platform MCP server](https://glama.ai/mcp/servers/enclaus/platform/badges/card.svg)](https://glama.ai/mcp/servers/enclaus/platform)
+
 Run it from this repository instead:
 
 ```sh
