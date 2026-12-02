@@ -37,10 +37,12 @@ import {
   verifyArbiterAttestation,
 } from "@enclaus/core";
 import { BULL, BULL_AGREEMENTS, MAX_BOUNTY_USDG, USDG, amountUnits, refundTx, verifyBullAgreement } from "@enclaus/escrow";
+import { encodeHolderPass, endOfUtcDay, holderPassMessage } from "./holder-pass.ts";
 import { verifyQuoteWithIntel } from "./quote.ts";
 
 export const DEFAULT_BASE_URL = "https://enclaus.dev";
 export const DEFAULT_RPC_URL = "https://rpc.mainnet.chain.robinhood.com";
+export const DEFAULT_SCAN_URL = "https://kestrel.enclaus.dev";
 export const PUBLISHED_BUILDS_URL = "https://raw.githubusercontent.com/enclaus/platform/main/arbiter/phala/PUBLISHED.md";
 /** Bull's fee for a 50 USDG agreement is about 0.00015 ETH; refuse anything above this. */
 const MAX_FEE_WEI = 10n ** 15n;
@@ -100,6 +102,8 @@ export interface ClientOptions {
   rpcUrl?: string;
   /** Where the published arbiter builds are listed (default: the public repo). */
   publishedBuildsUrl?: string;
+  /** Kestrel's scan API (default https://kestrel.enclaus.dev). */
+  scanUrl?: string;
   /** Test seams. */
   fetchImpl?: typeof fetch;
   verifyQuote?: typeof verifyQuoteWithIntel;
@@ -121,6 +125,7 @@ export class EnclausClient {
   private readonly fetchImpl: typeof fetch;
   private readonly rpcUrl: string;
   private readonly publishedBuildsUrl: string;
+  private readonly scanUrl: string;
   private readonly verifyQuote: typeof verifyQuoteWithIntel;
   private cookie: string | null = null;
   private key: KeyPair | null = null;
@@ -132,6 +137,7 @@ export class EnclausClient {
     this.rpcUrl = options.rpcUrl ?? DEFAULT_RPC_URL;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.publishedBuildsUrl = options.publishedBuildsUrl ?? PUBLISHED_BUILDS_URL;
+    this.scanUrl = (options.scanUrl ?? DEFAULT_SCAN_URL).replace(/\/$/, "");
     this.verifyQuote = options.verifyQuote ?? verifyQuoteWithIntel;
   }
 
@@ -365,6 +371,38 @@ export class EnclausClient {
     const contract = (task.agreementContract ?? BULL_AGREEMENTS[BULL_AGREEMENTS.length - 1]) as Address;
     const txHash = await this.send(refundTx(BigInt(task.agreementId), contract));
     return (await this.api<{ task: PublicTask }>(`/api/tasks/${encodeURIComponent(id)}/refund`, { txHash })).task;
+  }
+
+  // ---------------------------------------------------------------- free Kestrel scans
+
+  /** A holder pass for free Kestrel scans: one signature, valid until the end of the UTC day, no transaction. */
+  async holderPass(nowSeconds = BigInt(Math.floor(Date.now() / 1000))): Promise<string> {
+    const validUntil = endOfUtcDay(nowSeconds);
+    const signature = await this.account.signMessage({ message: holderPassMessage(this.address, validUntil) });
+    return encodeHolderPass(this.address, validUntil, signature);
+  }
+
+  /**
+   * One free Kestrel scan with this wallet's holder pass. Never pays: when the wallet is not a holder or
+   * has no free scans left today, it returns { free: false, reason, offer } (the scan API's payment offer)
+   * instead of a result. Docs: https://enclaus.dev/docs/scan-api
+   */
+  async freeScan(input: { source: string; scenarioEth?: string; condition?: unknown }): Promise<
+    | { free: true; result: Record<string, unknown>; leftToday: number; perDay: number }
+    | { free: false; reason: string; offer: unknown }
+  > {
+    const response = await this.fetchImpl(`${this.scanUrl}/v1/scan`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-holder-pass": await this.holderPass() },
+      body: JSON.stringify(input),
+    });
+    const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (response.status === 200) {
+      const free = body.free as { leftToday: number; perDay: number };
+      return { free: true, result: body, leftToday: free.leftToday, perDay: free.perDay };
+    }
+    if (response.status === 402) return { free: false, reason: String(body.freeScan ?? "free scans are not available for this wallet"), offer: body };
+    throw new EnclausError(response.status, String(body.error ?? `scan API answered ${response.status}`));
   }
 
   private async commitmentOf(id: string): Promise<Hex> {

@@ -3,6 +3,7 @@
 // is exactly what the sealed source says.
 
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Abi, Hex } from "viem";
@@ -17,13 +18,27 @@ export type CompileResult =
   | { ok: true; scenario?: Artifact; exploit: Artifact; workdir: string }
   | { ok: false; reason: "target" | "exploit" | "tool"; message: string; workdir: string };
 
+/** Where OpenZeppelin Contracts (v5) is installed, with forward slashes; null if it is not. */
+function openZeppelinDir(): string | null {
+  try {
+    return path.dirname(createRequire(import.meta.url).resolve("@openzeppelin/contracts/package.json")).replaceAll("\\", "/");
+  } catch {
+    return null;
+  }
+}
+
+// `import "@openzeppelin/contracts/..."` resolves to the installed OpenZeppelin Contracts v5, so
+// contracts written the usual way compile. Without the package, imports simply do not resolve.
+const OZ = openZeppelinDir();
 const FOUNDRY_TOML = `[profile.default]
 src = "src"
 out = "out"
 libs = []
 optimizer = false
 auto_detect_solc = true
-`;
+${OZ ? `remappings = ["@openzeppelin/contracts/=${OZ}/"]
+allow_paths = ["${OZ}"]
+` : ""}`;
 
 /**
  * @param targetSource Solidity that defines a contract named Scenario (source mode), or undefined for fork mode.

@@ -2,7 +2,9 @@
 //
 //   GET  /v1                 what this is, the price, the limits (free)
 //   GET  /.well-known/x402   machine-readable description of the paid endpoint (free)
-//   POST /v1/scan            { source, scenarioEth?, condition? } -> Kestrel's search result (paid, x402)
+//   GET  /v1/free/<wallet>   free scans that wallet has left today (free)
+//   POST /v1/scan            { source, scenarioEth?, condition? } -> Kestrel's search result (paid, x402;
+//                            or free for a token holder with a holder pass, a few a day: see freeScans)
 //                            Forgiving: no Scenario is fine (one is written), no or bad condition is fine
 //                            (the likely ones are checked too), no ETH gets a 10 ETH scenario.
 //
@@ -18,6 +20,8 @@ import { type Address, isAddress } from "viem";
 import { type Condition, validateCondition } from "@enclaus/core";
 import type { SearchInput, SearchResult } from "@enclaus/kestrel";
 import { PrepareError, type Prepared, prepareScan } from "./prepare.ts";
+import type { FreeQuota } from "./free-quota.ts";
+import { HolderPassError, parseHolderPass, utcDay, verifyHolderPass } from "./holder-pass.ts";
 import { type Payment, PaymentError, type PriceConfig, type SettleResult, encodeHeader, parsePaymentHeader, paymentRequired, requirements, verifyOffChain } from "./x402.ts";
 
 export const VERSION = "0.1.0";
@@ -41,6 +45,19 @@ export interface ServiceOptions {
    * that actually signed it holds enough, so naming someone else's wallet gains nothing.
    */
   discount?: { price: bigint; minTokens: string; tokenSymbol: string; isHolder: (wallet: Address) => Promise<boolean> };
+  /**
+   * Free scans for token holders (off when unset): a request with header X-Holder-Pass (holder-pass.ts)
+   * from a wallet that holds enough tokens right now and has free scans left today runs without payment.
+   * Any failed check falls back to the normal payment offer, with the reason in `freeScan`.
+   */
+  freeScans?: {
+    quota: FreeQuota;
+    minTokens: string;
+    tokenSymbol: string;
+    isHolder: (wallet: Address) => Promise<boolean>;
+    /** viem verifyMessage on a chain client (accepts ERC-1271 smart-contract wallets too). */
+    verify: (args: { address: Address; message: string; signature: `0x${string}` }) => Promise<boolean>;
+  };
   /** Test seam: turns the request into what Kestrel scans (default: prepareScan, which compiles). */
   prepare?: (request: ScanRequest) => Promise<Prepared>;
   maxCandidates?: number;
@@ -92,6 +109,28 @@ export function parseScanRequest(body: unknown): ScanRequest {
   return { source: raw, scenarioEth, condition };
 }
 
+/** A condition in plain words, for the summary. */
+export function conditionInWords(condition: Condition): string {
+  if (condition.template === "funds-leave") {
+    if (condition.asset.kind === "eth") return "an attacker walks away with ETH the contract held";
+    return condition.asset.getter ? `an attacker walks away with the ${condition.asset.getter.replace("()", "")} tokens the contract held` : "an attacker ends up with more of the contract's own token";
+  }
+  if (condition.template === "role-taken") return `an attacker becomes ${condition.getter.replace("()", "")}`;
+  return `the rule ${condition.lhs} ${condition.op} ${condition.rhs} breaks`;
+}
+
+/** A ready-to-relay answer in plain words, so whoever called the scan can pass it on as it is. */
+export function summaryOf(result: { found: boolean; tried: number; exploitSource: string | null; condition: Condition | null; conditionsChecked: Condition[]; functionsUsed: string[]; reason: string | null }): string {
+  const broke = result.condition ?? result.conditionsChecked[0];
+  if (result.found && broke) {
+    const used = result.functionsUsed.length ? ` The exploit calls ${result.functionsUsed.join(", ")}.` : "";
+    return `Exploitable. Kestrel wrote an exploit and ran it on a fresh chain, and it worked: ${conditionInWords(broke)}.${used} The exploit contract (its run(target) is the attack) is in exploitSource. Fix the contract and scan it again before deploying.`;
+  }
+  const checked = result.conditionsChecked.map(conditionInWords).join("; ");
+  if (result.tried === 0 && result.reason) return `No result: ${result.reason}`;
+  return `No working exploit found. Kestrel tried ${result.tried} candidate exploits on a fresh chain and none made any of these happen: ${checked}. This is not an audit and does not prove the contract is safe; other bugs or other ways to break it may exist.`;
+}
+
 export function createScanService(options: ServiceOptions): Server {
   const now = options.now ?? (() => BigInt(Math.floor(Date.now() / 1000)));
   const maxCandidates = options.maxCandidates ?? 40;
@@ -133,13 +172,49 @@ export function createScanService(options: ServiceOptions): Server {
     holderDiscount: options.discount
       ? { amount: options.discount.price.toString(), minTokens: options.discount.minTokens, token: options.discount.tokenSymbol, how: "Send header X-Payer: <your paying wallet> (or ?payer=) to get the holder price offer." }
       : null,
+    freeScans: options.freeScans
+      ? { perDay: options.freeScans.quota.perDay, minTokens: options.freeScans.minTokens, token: options.freeScans.tokenSymbol, resets: "00:00 UTC", how: "Send header X-Holder-Pass: <wallet>.<validUntil>.<signature>, a signed holder pass (see the docs). Without free scans left, the normal payment offer comes back." }
+      : null,
     docs: "https://enclaus.dev/docs/scan-api",
     relayer: options.relayer,
   });
 
   const prepare = options.prepare ?? prepareScan;
 
+  /** Scans the prepared setup; if it cannot be deployed, tries the fallbacks, and if every one fails
+   *  still answers (found: false, with the reason) rather than an error: the caller has paid. */
   async function scan(prepared: Prepared) {
+    let lastError = "";
+    for (const attempt of [prepared, ...(prepared.fallbacks ?? [])]) {
+      try {
+        const result = await scanOnce(attempt);
+        // The caller's own setup deployed but found nothing: it may have set the contract up wrong
+        // (wrong contract, no funds), so try the API's own setup once before answering "not found".
+        const own = prepared.fallbacks?.find((f) => f.ownSetup);
+        if (!result.found && attempt === prepared && own) {
+          try {
+            const second = await scanOnce(own);
+            if (second.found) return second;
+          } catch {
+            // our own setup did not deploy either: keep the caller's answer
+          }
+        }
+        return result;
+      } catch (error) {
+        lastError = ((error as { shortMessage?: string }).shortMessage ?? (error as Error).message).split(String.fromCharCode(10))[0].slice(0, 200);
+        console.error("scan setup failed, trying the next one:", lastError); // never the source
+      }
+    }
+    return {
+      found: false,
+      summary: `No result: the contract could not be set up on a fresh chain (its deployment reverted), so nothing was scanned. Send the contract without a Scenario, or a Scenario whose constructor deploys it without reverting.`,
+      exploitSource: null, profile: null, tried: 0, durationMs: 0,
+      reason: `the contract could not be set up on a fresh chain (its deployment reverted: ${lastError}). Send the contract without a Scenario, or a Scenario whose constructor deploys it without reverting.`,
+      condition: null, conditionsChecked: prepared.conditions, scenarioEth: prepared.scenarioEth, notes: prepared.notes, functionsSeen: [],
+    };
+  }
+
+  async function scanOnce(prepared: Prepared) {
     const result = await options.search({
       source: prepared.source,
       scenarioEth: prepared.scenarioEth,
@@ -148,9 +223,13 @@ export function createScanService(options: ServiceOptions): Server {
       maxCandidates,
       timeBudgetMs,
     });
+    const exploitSource = result.exploitSource ?? null;
+    const functionsUsed = exploitSource ? [...new Set(result.surface.filter((fn) => exploitSource.includes(`"${fn.signature}"`)).map((fn) => `${fn.contract}.${fn.signature}`))] : [];
+    const summary = summaryOf({ found: result.found, tried: result.tried, exploitSource, condition: result.condition ?? null, conditionsChecked: prepared.conditions, functionsUsed, reason: result.reason ?? null });
     return {
       found: result.found,
-      exploitSource: result.exploitSource ?? null,
+      summary,
+      exploitSource,
       profile: result.profile ?? null,
       tried: result.tried,
       durationMs: result.durationMs,
@@ -172,6 +251,12 @@ export function createScanService(options: ServiceOptions): Server {
       if (req.method === "GET" && path === "/.well-known/x402") {
         return send(res, 200, { x402Version: 2, resources: [{ method: "POST", url: scanUrl, description, accepts: [req402] }] });
       }
+      // Free scans left today for one wallet (public: the count is not a secret, and there is no pass to check).
+      const freeMatch = req.method === "GET" ? /^\/v1\/free\/(0x[0-9a-fA-F]{40})$/.exec(path) : null;
+      if (freeMatch) {
+        if (!options.freeScans) return send(res, 200, { on: false });
+        return send(res, 200, { on: true, perDay: options.freeScans.quota.perDay, leftToday: options.freeScans.quota.left(freeMatch[1], utcDay(now())), resets: "00:00 UTC", minTokens: options.freeScans.minTokens, token: options.freeScans.tokenSymbol });
+      }
       if (path !== "/v1/scan") return send(res, 404, { error: "not found" });
       if (req.method !== "POST") return send(res, 405, { error: "use POST" });
 
@@ -179,12 +264,56 @@ export function createScanService(options: ServiceOptions): Server {
       if (waiting >= maxWaiting) throw new HttpError(503, "busy: try again in a minute (nothing was charged)");
 
       const header = header1(req, "payment-signature") ?? header1(req, "x-payment");
-      if (!header) {
+      const sendOffer = async (freeScan?: string) => {
         const hint = header1(req, "x-payer") ?? new URL(req.url ?? "/", "http://x").searchParams.get("payer") ?? undefined;
         const offer = req402Discount && (await holds(hint)) ? req402Discount : req402;
         res.setHeader("PAYMENT-REQUIRED", encodeHeader(paymentRequired(offer)));
-        return send(res, 402, paymentRequired(offer, "payment required"));
+        log(`offer sent (402) chars=${request.source.length}${freeScan ? " free=refused" : ""}`);
+        return send(res, 402, { ...paymentRequired(offer, "payment required"), ...(freeScan ? { freeScan } : {}) });
+      };
+
+      // A free scan for a token holder: only without a payment, and only when every check passes.
+      const passHeader = header1(req, "x-holder-pass");
+      if (!header && passHeader && options.freeScans) {
+        const free = options.freeScans;
+        const day = utcDay(now());
+        let wallet: Address;
+        try {
+          const pass = parseHolderPass(passHeader);
+          await verifyHolderPass(pass, now(), free.verify);
+          wallet = pass.wallet;
+        } catch (error) {
+          if (error instanceof HolderPassError) return sendOffer(error.message);
+          throw error;
+        }
+        if (!(await free.isHolder(wallet).catch(() => false))) return sendOffer(`this wallet holds fewer than ${free.minTokens} ${free.tokenSymbol}`);
+        if (free.quota.left(wallet, day) <= 0) return sendOffer(`no free scans left today (${free.quota.perDay} a day, reset at 00:00 UTC)`);
+        waiting++;
+        const received = Date.now();
+        try {
+          const outcome = await inSlot(async () => {
+            const started = Date.now();
+            let prepared: Prepared;
+            try {
+              prepared = await prepare(request);
+            } catch (error) {
+              if (error instanceof PrepareError) throw new HttpError(400, `${error.message} (no free scan was used)`);
+              throw error;
+            }
+            // Counted only now, when the scan is about to run (and checked again in the same statement).
+            if (!free.quota.take(wallet, day)) return null;
+            const result = await scan(prepared);
+            log(`free scan found=${result.found} tried=${result.tried} chars=${request.source.length} waitedMs=${started - received} scanMs=${Date.now() - started}`);
+            return result;
+          });
+          if (!outcome) return sendOffer(`no free scans left today (${free.quota.perDay} a day, reset at 00:00 UTC)`);
+          return send(res, 200, { ...outcome, payment: null, free: { wallet, leftToday: free.quota.left(wallet, day), perDay: free.quota.perDay } });
+        } finally {
+          waiting--;
+        }
       }
+
+      if (!header) return sendOffer(passHeader && !options.freeScans ? "free scans are not on yet" : undefined);
       const payment = parsePaymentHeader(header);
       // Full price for everyone; the holder price only if the wallet that signed holds enough tokens.
       const underFull = payment.authorization.value < options.price.amount;
@@ -201,12 +330,17 @@ export function createScanService(options: ServiceOptions): Server {
           try {
             prepared = await prepare(request);
           } catch (error) {
-            if (error instanceof PrepareError) throw new HttpError(400, `${error.message} (nothing was charged)`);
+            if (error instanceof PrepareError) {
+              // The kind of refusal only (first line, paths cut), never the source.
+              log(`refused before payment: ${error.message.split(String.fromCharCode(10)).find((line) => /Error|not found|no contract/i.test(line))?.replace(/"[^"]*"/g, '"…"').slice(0, 160) ?? "unscannable"} chars=${request.source.length}`);
+              throw new HttpError(400, `${error.message} (nothing was charged)`);
+            }
             throw error;
           }
           const settled = await options.settle(payment);
           const result = await scan(prepared);
-          log(`scan found=${result.found} tried=${result.tried} chars=${request.source.length} waitedMs=${started - received} scanMs=${Date.now() - started}`);
+          const repaired = prepared.notes.some((note) => /line breaks|code fences/.test(note));
+          log(`scan found=${result.found} tried=${result.tried} chars=${request.source.length}${repaired ? " repaired=source" : ""} waitedMs=${started - received} scanMs=${Date.now() - started}`);
           return { settled, result };
         });
         res.setHeader("PAYMENT-RESPONSE", encodeHeader(settled));
@@ -217,10 +351,14 @@ export function createScanService(options: ServiceOptions): Server {
       }
     } catch (error) {
       if (error instanceof PaymentError) {
+        log(`payment refused: ${error.reason}`);
         res.setHeader("PAYMENT-REQUIRED", encodeHeader(paymentRequired(req402, error.message)));
         return send(res, 402, { ...paymentRequired(req402, error.message), reason: error.reason });
       }
-      if (error instanceof HttpError) return send(res, error.status, { error: error.message });
+      if (error instanceof HttpError) {
+        if (error.status !== 400 || !error.message.includes("nothing was charged")) log(`refused ${error.status}: ${error.message.slice(0, 120)}`);
+        return send(res, error.status, { error: error.message });
+      }
       console.error("scan failed:", (error as Error).message.slice(0, 300)); // never the source
       send(res, 500, { error: "the scan failed after payment; contact us with your payment transaction" });
     }

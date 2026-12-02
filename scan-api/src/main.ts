@@ -8,6 +8,10 @@
 //   SCAN_TOKEN_ADDRESS   Enclaus token (optional; the holder discount is off without it)
 //   SCAN_TOKEN_DISCOUNT_MIN  whole tokens a payer must hold for the holder price (with SCAN_TOKEN_ADDRESS)
 //   SCAN_DISCOUNT_PRICE  holder price in atomic USDG units, default 80000 (0.08 USDG)
+//   SCAN_HOLDER_MIN      whole tokens a wallet must hold for free scans (with SCAN_TOKEN_ADDRESS; free scans
+//                        are off without it)
+//   SCAN_FREE_PER_DAY    free scans per holder wallet per UTC day, default 5
+//   SCAN_FREE_DB         free-scan counter (SQLite), default next to the relayer key (Docker: /data/free-scans.sqlite)
 //   SCAN_KEY_FILE        relayer key file, created on first start (default ./.data/relayer-key.txt;
 //                        in Docker /data/relayer-key.txt). The relayer pays the gas for settling.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -16,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { type Address, type Hex, createPublicClient, createWalletClient, defineChain, getAddress, http, isAddress, parseAbi, parseUnits } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { searchExploit } from "@enclaus/kestrel";
+import { openFreeQuota } from "./free-quota.ts";
 import { VERSION, createScanService } from "./service.ts";
 import { CHAIN_ID, type PriceConfig, USDG, USDG_DOMAIN, settle } from "./x402.ts";
 
@@ -46,23 +51,43 @@ const price: PriceConfig = {
   maxTimeoutSeconds: 120,
 };
 
-// Holder discount: on only when a token address and a minimum are set.
+// Holder benefits: each on only when the token address and its own minimum are set.
 const tokenAddress = process.env.SCAN_TOKEN_ADDRESS;
 const tokenMin = process.env.SCAN_TOKEN_DISCOUNT_MIN;
+const holderMin = process.env.SCAN_HOLDER_MIN;
+const erc20 = parseAbi(["function balanceOf(address) view returns (uint256)", "function decimals() view returns (uint8)", "function symbol() view returns (string)"]);
+const tokenFacts = tokenAddress && isAddress(tokenAddress)
+  ? await Promise.all([
+      publicClient.readContract({ address: getAddress(tokenAddress), abi: erc20, functionName: "decimals" }),
+      publicClient.readContract({ address: getAddress(tokenAddress), abi: erc20, functionName: "symbol" }),
+    ])
+  : null;
+const holdsAtLeast = (min: string) => {
+  const minUnits = parseUnits(min, tokenFacts![0]);
+  return async (holder: Address) => (await publicClient.readContract({ address: getAddress(tokenAddress!), abi: erc20, functionName: "balanceOf", args: [holder] })) >= minUnits;
+};
+
 let discount: Parameters<typeof createScanService>[0]["discount"];
-if (tokenAddress && tokenMin && isAddress(tokenAddress)) {
-  const erc20 = parseAbi(["function balanceOf(address) view returns (uint256)", "function decimals() view returns (uint8)", "function symbol() view returns (string)"]);
-  const token = getAddress(tokenAddress);
-  const [decimals, symbol] = await Promise.all([
-    publicClient.readContract({ address: token, abi: erc20, functionName: "decimals" }),
-    publicClient.readContract({ address: token, abi: erc20, functionName: "symbol" }),
-  ]);
-  const minUnits = parseUnits(tokenMin, decimals);
+if (tokenFacts && tokenMin) {
+  const [, symbol] = tokenFacts;
   discount = {
     price: BigInt(env("SCAN_DISCOUNT_PRICE", "80000")),
     minTokens: tokenMin,
     tokenSymbol: symbol,
-    isHolder: async (holder) => (await publicClient.readContract({ address: token, abi: erc20, functionName: "balanceOf", args: [holder] })) >= minUnits,
+    isHolder: holdsAtLeast(tokenMin),
+  };
+}
+
+// Free scans for holders (docs/plan-free-scans.md): a holder pass, a minimum, a daily count per wallet.
+let freeScans: Parameters<typeof createScanService>[0]["freeScans"];
+if (tokenFacts && holderMin) {
+  freeScans = {
+    quota: openFreeQuota(process.env.SCAN_FREE_DB ?? path.join(path.dirname(keyFile), "free-scans.sqlite"), Number(process.env.SCAN_FREE_PER_DAY ?? 5)),
+    minTokens: holderMin,
+    tokenSymbol: tokenFacts[1],
+    isHolder: holdsAtLeast(holderMin),
+    // viem's verifyMessage on the chain client: also accepts smart-contract wallets (ERC-1271)
+    verify: (args) => publicClient.verifyMessage(args),
   };
 }
 
@@ -73,9 +98,10 @@ const server = createScanService({
   settle: (payment) => settle(payment, price, publicClient, wallet),
   relayer: relayer.address,
   discount,
+  freeScans,
   concurrent: Number(process.env.SCAN_CONCURRENT ?? 2),
   maxWaiting: Number(process.env.SCAN_MAX_WAITING ?? 10),
 });
 const port = Number(process.env.SCAN_PORT ?? 8090);
-server.listen(port, () => console.log(`kestrel scan api ${VERSION} on :${port}; relayer ${relayer.address}; pay to ${price.payTo}; price ${price.amount} units; holder discount ${discount ? `${discount.price} units for ${discount.minTokens} ${discount.tokenSymbol}` : "off"}`));
+server.listen(port, () => console.log(`kestrel scan api ${VERSION} on :${port}; relayer ${relayer.address}; pay to ${price.payTo}; price ${price.amount} units; holder discount ${discount ? `${discount.price} units for ${discount.minTokens} ${discount.tokenSymbol}` : "off"}; free scans ${freeScans ? `${freeScans.quota.perDay} a day for ${freeScans.minTokens} ${freeScans.tokenSymbol}` : "off"}`));
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => server.close(() => process.exit(0)));

@@ -46,11 +46,35 @@ A request without code is refused before any payment is asked for. Code that doe
 
 Any x402 client library for EVM chains does steps 2 and 3 for you.
 
+## Free scans for holders
+
+> **Not on yet** Free scans start once the Enclaus token exists. Until then every scan is paid, and `GET /v1` shows `freeScans: null`.
+
+Holders of the [Enclaus token](/docs/token.html) get a few free scans a day (proposed: 5), counted per wallet and reset at 00:00 UTC. Instead of a payment, the request carries a **holder pass**: one signed message from the wallet that holds the token. No transaction, nothing spent.
+
+1. Make the pass on [/app/holder](/app/holder) (connect the wallet, sign once, copy), or in code: sign this exact text with the wallet, where the time is the next 00:00 UTC:
+
+   ```
+   Enclaus holder pass
+   Wallet: 0xYourWalletChecksummed
+   Valid until: 2026-12-03T00:00:00Z
+   ```
+
+2. Send the scan with the header `X-Holder-Pass: <wallet>.<validUntil as unix seconds>.<signature>`, and no payment header.
+
+The server checks the signature (smart-contract wallets through ERC-1271 too), that the pass has not expired, that the wallet holds at least the holder amount right now, and that it has free scans left today. If all of that holds, the scan runs and the answer has `payment: null` and `free: { wallet, leftToday, perDay }`. If any check fails, you get the normal **402** payment offer with the reason in `freeScan`, so a client can simply pay instead.
+
+- A free scan is counted only when the scan runs: a contract that cannot be compiled does not use one up.
+- A pass lasts until the end of the UTC day it was made, then sign a new one. A copied pass can only spend that wallet's own free scans for that day.
+- Agents: the [SDK](/docs/mcp.html) has `enclaus.holderPass()` and `enclaus.freeScan()`, and the MCP server has an `enclaus_free_scan` tool. Neither ever pays.
+- OffRouter Studio agents cannot sign messages, so they pay per scan.
+
 ## Response
 
 ```json
 {
   "found": true,
+  "summary": "Exploitable. Kestrel wrote an exploit and ran it on a fresh chain, and it worked: an attacker ends up with more of the contract's own token. The exploit calls Points.mint(address,uint256). ...",
   "exploitSource": "// SPDX-License-Identifier: MIT ... contract Exploit { ... }",
   "condition": { "template": "funds-leave", "asset": { "kind": "erc20" } },
   "conditionsChecked": [{ "template": "funds-leave", "asset": { "kind": "eth" } }, { "template": "funds-leave", "asset": { "kind": "erc20" } }],
@@ -65,9 +89,10 @@ Any x402 client library for EVM chains does steps 2 and 3 for you.
 }
 ```
 
+- `summary`: the result in plain words, ready to pass on to a person as it is. A scan that finds nothing never says the contract is safe.
 - `condition`: what broke, when something did. `conditionsChecked`: every condition that was tried.
 - `notes`: what the API added to your request, in plain words.
-- The `PAYMENT-RESPONSE` header carries the same `payment` object. `found: false` comes with a `reason`, for example "no candidate made the condition true".
+- The `PAYMENT-RESPONSE` header carries the same `payment` object. `found: false` comes with a `reason`, for example "no candidate made the condition true". A paid scan always answers: if the contract cannot be set up on a fresh chain, even with the API's own setup, you get `found: false` and the reason.
 
 ## Limits
 
@@ -82,3 +107,4 @@ Any x402 client library for EVM chains does steps 2 and 3 for you.
 
 - `GET /v1`: name, price, limits, the relayer address.
 - `GET /.well-known/x402`: the paid endpoint and its payment requirements, machine readable.
+- `GET /v1/free/<wallet>`: whether free scans are on, and how many that wallet has left today.

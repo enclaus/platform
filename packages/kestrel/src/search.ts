@@ -46,6 +46,12 @@ export function candidateProfiles(surface: TargetFunction[]): Profile[] {
         profiles.push({ address, amount, value: valueFor[amount], repeat, reentry: null });
       }
     }
+    // Spend someone else's balance: transferFrom(deployer, attacker, amount) without an allowance check.
+    if (repeat === 1) {
+      for (const amount of ["ether", "one", "small"] as const) {
+        profiles.push({ address: "holder", amount, value: valueFor[amount], repeat, reentry: null });
+      }
+    }
   }
   // Re-entry: deposit 1 ETH, then call one function and call it again whenever it pays us.
   for (const fn of surface.filter((f) => !f.payable)) {

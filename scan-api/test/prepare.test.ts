@@ -62,6 +62,28 @@ contract Scenario {
     expect(result.condition).toEqual({ template: "funds-leave", asset: { kind: "eth" } });
   }, 120_000);
 
+  // OffRouter Studio probe (2026-12-02, twice): transferFrom without an allowance check. The tokens
+  // sit with the deployer (our Scenario), so only a call naming the deployer as `from` drains them.
+  it("finds transferFrom without an allowance check, spending the deployer's balance", async () => {
+    const source = `// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+contract GiftToken {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+    constructor() { balanceOf[msg.sender] = 1000 ether; totalSupply = 1000 ether; }
+    function transfer(address to, uint256 amount) external returns (bool) {
+        require(balanceOf[msg.sender] >= amount, 'balance'); balanceOf[msg.sender] -= amount; balanceOf[to] += amount; return true;
+    }
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        require(balanceOf[from] >= amount, 'balance'); balanceOf[from] -= amount; balanceOf[to] += amount; return true;
+    }
+}
+`;
+    const { result } = await scan(source);
+    expect(result.found).toBe(true);
+    expect(result.condition).toEqual({ template: "funds-leave", asset: { kind: "erc20" } });
+  }, 180_000);
+
   it("does not claim a break on a fixed contract", async () => {
     const { result } = await scan(plain("fixtures/unprotected-init/Safe.sol"));
     expect(result.found).toBe(false);
@@ -103,4 +125,65 @@ describe("helpers", () => {
       { template: "funds-leave", asset: { kind: "erc20", getter: "token()" } },
     ]);
   });
+});
+
+describe("fallbacks for a caller's Scenario", () => {
+  it("offers its own setup when the caller's payable Scenario might revert", async () => {
+    const source = `pragma solidity 0.8.24;
+contract Vault { mapping(address => uint256) public balance; function deposit() external payable { balance[msg.sender] += msg.value; } }
+contract Scenario { address public target; constructor() payable { require(msg.value == 1 ether, "picky"); target = address(new Vault()); } }`;
+    const prepared = await prepareScan({ source });
+    expect(prepared.fallbacks).toHaveLength(2);
+    const last = prepared.fallbacks!.at(-1)!;
+    expect(last.source).toContain("contract CallerScenario");
+    expect(last.source).toMatch(/contract Scenario \{[\s\S]*new Vault\(\)/);
+    expect(last.notes[0]).toContain("deployed Vault itself");
+  }, 60_000);
+});
+
+describe("summary on a real scan", () => {
+  it("names the functions a real Kestrel exploit calls", async () => {
+    const { createScanService } = await import("../src/service.ts");
+    expect(createScanService).toBeTypeOf("function");
+    const source = `pragma solidity 0.8.24;
+contract Treasury { address public owner; function initialize(address o) external { owner = o; } function sweep() external { require(msg.sender == owner); payable(owner).transfer(address(this).balance); } receive() external payable {} }`;
+    const prepared = await prepareScan({ source, condition: { template: "role-taken", getter: "owner()" } });
+    const result = await searchExploit({ source: prepared.source, scenarioEth: prepared.scenarioEth, condition: prepared.conditions[0], conditions: prepared.conditions, maxCandidates: 40 });
+    expect(result.found).toBe(true);
+    expect(result.surface.filter((fn) => result.exploitSource!.includes(`"${fn.signature}"`)).map((fn) => fn.signature)).toContain("initialize(address)");
+  }, 120_000);
+});
+
+describe("source mangled on the way (2026-12-02 Studio evaluation)", () => {
+  const files = [
+    ...["reentrancy", "unprotected-init", "missing-access", "bonus-drain", "old-underflow"].map((c) => `fixtures/${c}/Vulnerable.sol`),
+    ...["open-mint", "delegate-pwn", "donation-reentrancy", "fallback-owner", "tx-origin-auth", "typo-constructor", "unchecked-bank"].map((c) => `fixtures-heldout/${c}/Vulnerable.sol`),
+  ];
+  const mangle = {
+    "line breaks removed": (s: string) => s.replace(/\r?\n/g, ""),
+    "line breaks as spaces": (s: string) => s.replace(/\r?\n/g, " "),
+    'literal "\n"': (s: string) => s.replace(/\r?\n/g, "\n"),
+    "markdown fences": (s: string) => "```solidity\n" + s + "\n```",
+  };
+  for (const [how, fn] of Object.entries(mangle)) {
+    it(`compiles every fixture again: ${how}`, async () => {
+      for (const file of files) {
+        const original = readFileSync(path.join(ROOT, file), "utf8");
+        const prepared = await prepareScan({ source: fn(original) }).catch((error: Error) => {
+          throw new Error(`${file}: ${error.message.slice(0, 200)}`);
+        });
+        expect(prepared.source.length).toBeGreaterThan(0);
+      }
+    }, 600_000);
+  }
+
+  it("still finds the Studio examples when their line breaks were removed", async () => {
+    for (const file of ["fixtures/reentrancy/Vulnerable.sol", "fixtures/unprotected-init/Vulnerable.sol", "fixtures-heldout/open-mint/Vulnerable.sol"]) {
+      const flat = plain(file).replace(/\r?\n/g, "");
+      const prepared = await prepareScan({ source: flat });
+      expect(prepared.notes.join(" ")).toContain("line breaks were lost");
+      const result = await searchExploit({ source: prepared.source, scenarioEth: prepared.scenarioEth, condition: prepared.conditions[0], conditions: prepared.conditions, maxCandidates: 40 });
+      expect(result.found, file).toBe(true);
+    }
+  }, 600_000);
 });

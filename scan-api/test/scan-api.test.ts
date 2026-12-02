@@ -140,6 +140,7 @@ describe("scan service", () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body).toMatchObject({ found: true, exploitSource: "contract Exploit {}", tried: 3, functionsSeen: ["Points.mint(address,uint256)"] });
+    expect(body.summary).toContain("Exploitable");
     expect(JSON.parse(Buffer.from(response.headers.get("payment-response")!, "base64").toString())).toMatchObject({ success: true, network: "eip155:4663" });
     expect(settled).toHaveLength(1);
     expect(searched.at(-1)).toMatchObject({ scenarioEth: "5", conditions: [{ template: "funds-leave" }], maxCandidates: 40 });
@@ -239,6 +240,94 @@ describe("several requests at once", () => {
       expect(peak).toBe(2);
       expect(lines).toHaveLength(6);
       expect(lines.join(" ")).not.toContain("Scenario");
+    } finally {
+      await new Promise((resolve) => server.close(() => resolve(undefined)));
+    }
+  });
+});
+
+describe("scan setup that cannot be deployed", () => {
+  async function run(searchFails: (source: string) => boolean) {
+    const tried: string[] = [];
+    const server = createScanService({
+      price,
+      publicUrl: "https://kestrel.example",
+      relayer: "0x00000000000000000000000000000000000000cc",
+      now: () => NOW,
+      log: () => {},
+      prepare: async (request) => ({
+        source: request.source, scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "eth" } }], notes: ["first"],
+        fallbacks: [{ source: "ours", scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "eth" } }], notes: ["fallback used"] }],
+      }),
+      settle: async (payment) => ({ success: true, transaction: `0x${"ef".repeat(32)}` as Hex, network: "eip155:4663", payer: payment.authorization.from }),
+      search: async (input): Promise<SearchResult> => {
+        tried.push(input.source);
+        if (searchFails(input.source)) throw new Error("Execution reverted for an unknown reason.\nRequest Arguments: secret source");
+        return { found: true, exploitSource: "contract Exploit {}", tried: 1, durationMs: 5, surface: [] };
+      },
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const { header } = await signPayment();
+      const response = await fetch(`${base}/v1/scan`, { method: "POST", headers: { "content-type": "application/json", "PAYMENT-SIGNATURE": header }, body: JSON.stringify({ source: "contract Scenario {}" }) });
+      return { status: response.status, body: await response.json(), tried };
+    } finally {
+      await new Promise((resolve) => server.close(() => resolve(undefined)));
+    }
+  }
+
+  it("tries the fallback setup after the caller's reverts", async () => {
+    const { status, body, tried } = await run((source) => source !== "ours");
+    expect(status).toBe(200);
+    expect(tried).toEqual(["contract Scenario {}", "ours"]);
+    expect(body).toMatchObject({ found: true, notes: ["fallback used"] });
+  });
+
+  it("still answers (not found, with the reason) when no setup can be deployed", async () => {
+    const { status, body } = await run(() => true);
+    expect(status).toBe(200);
+    expect(body.found).toBe(false);
+    expect(body.reason).toContain("could not be set up");
+    expect(body.reason).not.toContain("secret source");
+  });
+});
+
+describe("plain-words summary", () => {
+  it("says what broke and which functions the exploit calls, or that nothing was found without calling it safe", async () => {
+    const { summaryOf } = await import("../src/service.ts");
+    const found = summaryOf({ found: true, tried: 3, exploitSource: "x", condition: { template: "role-taken", getter: "owner()" }, conditionsChecked: [], functionsUsed: ["Treasury.initialize(address)"], reason: null });
+    expect(found).toContain("Exploitable");
+    expect(found).toContain("an attacker becomes owner");
+    expect(found).toContain("Treasury.initialize(address)");
+    const none = summaryOf({ found: false, tried: 40, exploitSource: null, condition: null, conditionsChecked: [{ template: "funds-leave", asset: { kind: "eth" } }], functionsUsed: [], reason: "none" });
+    expect(none).toContain("No working exploit found");
+    expect(none).toContain("not an audit");
+  });
+});
+
+describe("caller's setup finds nothing", () => {
+  it("tries the API's own setup once and returns what it finds", async () => {
+    const tried: string[] = [];
+    const server = createScanService({
+      price, publicUrl: "https://kestrel.example", relayer: "0x00000000000000000000000000000000000000cc", now: () => NOW, log: () => {},
+      prepare: async (request) => ({
+        source: request.source, scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "eth" } }], notes: [],
+        fallbacks: [{ source: "wrapped", scenarioEth: "10", conditions: [], notes: [] }, { source: "ours", scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "eth" } }], notes: ["own setup"], ownSetup: true }],
+      }),
+      settle: async (payment) => ({ success: true, transaction: `0x${"ef".repeat(32)}` as Hex, network: "eip155:4663", payer: payment.authorization.from }),
+      search: async (input): Promise<SearchResult> => {
+        tried.push(input.source);
+        return input.source === "ours" ? { found: true, exploitSource: "x", tried: 1, durationMs: 1, surface: [] } : { found: false, tried: 40, durationMs: 1, surface: [], reason: "none" };
+      },
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { header } = await signPayment();
+      const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/scan`, { method: "POST", headers: { "content-type": "application/json", "PAYMENT-SIGNATURE": header }, body: JSON.stringify({ source: "contract Scenario {}" }) });
+      const body = await response.json();
+      expect(tried).toEqual(["contract Scenario {}", "ours"]);
+      expect(body).toMatchObject({ found: true, notes: ["own setup"] });
     } finally {
       await new Promise((resolve) => server.close(() => resolve(undefined)));
     }

@@ -51,6 +51,7 @@ Use a wallet made for the agent, holding only what it may spend: some ETH for ga
 | `enclaus_post_task` | Seal and post a task. No money moves |
 | `enclaus_lock` | Approve the worker who asked and lock the bounty. **Two calls** |
 | `enclaus_refund` | After the deadline, return the bounty. **Two calls** |
+| `enclaus_free_scan` | A free Kestrel scan for a token holder, with this wallet's holder pass. Never pays: without free scans left it says why and returns the paid offer |
 
 ## Money safety
 

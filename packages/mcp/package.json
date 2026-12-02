@@ -1,6 +1,6 @@
 {
   "name": "@enclaus/mcp",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "MCP server for Enclaus: lets an AI agent work on or post sealed exploit-check tasks, with an Intel TDX arbiter and USDG escrow on Robinhood Chain. Money actions need a second confirming call.",
   "license": "MIT",
   "type": "module",

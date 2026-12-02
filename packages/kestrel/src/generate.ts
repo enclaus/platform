@@ -5,8 +5,12 @@
 import type { TargetFunction } from "./surface.ts";
 
 export interface Profile {
-  /** Who address arguments point at: the exploit itself, a burn address, or the target. */
-  address: "self" | "dead" | "target";
+  /**
+   * Who address arguments point at: the exploit itself, a burn address, the target, or "holder":
+   * the first address argument is whoever deployed the target (it usually holds the initial token
+   * supply) and the rest are the exploit, as in transferFrom(holder, attacker, amount).
+   */
+  address: "self" | "dead" | "target" | "holder";
   /** What number arguments are. */
   amount: "one" | "small" | "ether";
   /** ETH sent with payable calls. "tiny" is 1000 wei, for contracts that cap contributions. */
@@ -17,13 +21,17 @@ export interface Profile {
   reentry: TargetFunction | null;
 }
 
-const ADDRESS = { self: "address(this)", dead: "address(0xdEaD)", target: "t" };
+const ADDRESS = { self: "address(this)", dead: "address(0xdEaD)", target: "t", holder: "address(this)" };
+// The Scenario the runner deploys first on a fresh local chain: anvil account 0 at nonce 0 always
+// creates this address, and the Scenario deploys the target, so it is the target's deployer.
+// (On a forked chain this address is meaningless and the holder profile simply finds nothing.)
+export const SCENARIO_ADDRESS = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 const AMOUNT = { one: "1", small: "0.01 ether", ether: "1 ether" };
 const VALUE = { tiny: "1000 wei", small: "0.01 ether", ether: "1 ether" };
 const MAX_REENTRY_DEPTH = 30;
 
-function argument(type: string, profile: Profile): string {
-  if (type === "address") return ADDRESS[profile.address];
+function argument(type: string, profile: Profile, addressIndex: number): string {
+  if (type === "address") return profile.address === "holder" && addressIndex === 0 ? `address(${SCENARIO_ADDRESS})` : ADDRESS[profile.address];
   if (type === "bool") return "true";
   if (type === "bytes32") return "bytes32(uint256(1))";
   if (type === "bytes") return 'bytes("")';
@@ -34,7 +42,8 @@ function argument(type: string, profile: Profile): string {
 }
 
 export function callData(fn: TargetFunction, profile: Profile): string {
-  const args = fn.inputs.map((type) => argument(type, profile));
+  let addresses = 0;
+  const args = fn.inputs.map((type) => argument(type, profile, type === "address" ? addresses++ : -1));
   return `abi.encodeWithSignature(${JSON.stringify(fn.signature)}${args.map((a) => `, ${a}`).join("")})`;
 }
 

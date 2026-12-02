@@ -11,6 +11,7 @@ import path from "node:path";
 import type { AbiFunction, AbiParameter } from "viem";
 import { type Condition, validateCondition } from "@enclaus/core";
 import { compile, removeWorkdir } from "@enclaus/runner";
+import { sourceCandidates } from "./repair.ts";
 
 export interface ContractInfo {
   name: string;
@@ -26,6 +27,10 @@ export interface Prepared {
   conditions: Condition[];
   /** Plain-words notes on what was added, returned to the caller. */
   notes: string[];
+  /** Other ways to set the contract up, tried in order when this one cannot be deployed (after payment, so the caller still gets an answer). */
+  fallbacks?: Prepared[];
+  /** True for the API's own setup (it ignores the caller's Scenario). Also tried when the caller's setup finds nothing. */
+  ownSetup?: boolean;
 }
 
 export class PrepareError extends Error {}
@@ -251,8 +256,25 @@ export function likelyConditions(given: Condition | null, contracts: ContractInf
 /** Everything a scan needs, from a forgiving request. Throws PrepareError when nothing can be scanned. */
 export async function prepareScan(request: { source: string; scenarioEth?: string; condition?: Condition | null }): Promise<Prepared> {
   const notes: string[] = [];
-  const contracts = await inspectSource(request.source);
-  let source = request.source;
+  // The source as sent first, then repairs of common mangling (fences, escaped or lost line breaks):
+  // the first one that compiles is scanned. If none does, the error is the one for the source as sent.
+  let sent = request.source;
+  let contracts: ContractInfo[] | null = null;
+  let firstError: unknown = null;
+  for (const candidate of sourceCandidates(request.source)) {
+    try {
+      contracts = await inspectSource(candidate.source);
+      sent = candidate.source;
+      if (candidate.note) notes.push(candidate.note);
+      break;
+    } catch (error) {
+      if (!(error instanceof PrepareError)) throw error;
+      firstError ??= error;
+    }
+  }
+  if (!contracts) throw firstError;
+  let source = sent;
+  const fallbackSources: { source: string; note: string; ownSetup?: boolean }[] = [];
   if (!hasScenario(source)) {
     const target = pickTarget(contracts);
     source += scenarioFor(target, contracts);
@@ -262,6 +284,16 @@ export async function prepareScan(request: { source: string; scenarioEth?: strin
     if (caller && !caller.constructorPayable && caller.constructorInputs.length === 0) {
       source = wrapCallerScenario(source, contracts);
       notes.push("Your Scenario's constructor does not take ETH, so the scan deployed it as it is and then gave its target the scenario's ETH.");
+    } else if (caller && caller.constructorInputs.length === 0) {
+      fallbackSources.push({ source: wrapCallerScenario(source, contracts), note: "Your Scenario could not be deployed with the scenario's ETH, so the scan deployed it without ETH and then gave its target the ETH." });
+    }
+    // Last resort: set the contract up ourselves, ignoring the caller's Scenario (kept, unused, as CallerScenario).
+    try {
+      const target = pickTarget(contracts);
+      const renamed = sent.replace(/\bcontract\s+Scenario\b/, "contract CallerScenario");
+      fallbackSources.push({ source: renamed + scenarioFor(target, contracts), note: `Your Scenario could not be deployed, or found nothing, so the scan deployed ${target.name} itself instead.`, ownSetup: true });
+    } catch {
+      // nothing deployable on its own: no fallback
     }
   }
   let scenarioEth = request.scenarioEth ?? "0";
@@ -271,5 +303,6 @@ export async function prepareScan(request: { source: string; scenarioEth?: strin
   }
   const conditions = likelyConditions(request.condition ?? null, contracts);
   if (conditions.length > 1) notes.push(`Checked ${conditions.length} ways the contract could be broken, starting with the one asked for.`);
-  return { source, scenarioEth, conditions, notes };
+  const fallbacks = fallbackSources.map((f) => ({ source: f.source, scenarioEth, conditions, notes: [f.note, ...notes.filter((n) => !n.startsWith("Your Scenario"))], ...(f.ownSetup ? { ownSetup: true } : {}) }));
+  return { source, scenarioEth, conditions, notes, ...(fallbacks.length ? { fallbacks } : {}) };
 }

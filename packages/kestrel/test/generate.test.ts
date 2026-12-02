@@ -40,7 +40,7 @@ describe("generateExploit", () => {
 
   it("orders plain profiles before re-entry ones, one re-entry profile per non-payable function", () => {
     const profiles = candidateProfiles(fns);
-    expect(profiles.slice(0, 12).every((p) => p.reentry === null)).toBe(true);
-    expect(profiles.slice(12).map((p) => p.reentry?.signature)).toEqual(["withdraw(uint256)", "setOwner(address)"]);
+    expect(profiles.slice(0, 15).every((p) => p.reentry === null)).toBe(true);
+    expect(profiles.slice(15).map((p) => p.reentry?.signature)).toEqual(["withdraw(uint256)", "setOwner(address)"]);
   });
 });

@@ -17,6 +17,8 @@ const NAV: NavItem[] = [
   { href: "/app/workers", label: "Workers" },
   { href: "/app/reputation", label: "Reputation" },
   { href: "/app/arbiter", label: "Arbiter" },
+  { group: "Token" },
+  { href: "/app/holder", label: "Holder pass" },
 ];
 
 const isActive = (pathname: string, href: string) => (href === "/app" ? pathname === "/app" : pathname.startsWith(href));

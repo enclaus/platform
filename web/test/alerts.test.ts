@@ -68,7 +68,7 @@ describe("alerts", () => {
     const id = await stuckTask(HOUR);
     await runAlerts(env, db, HOUR);
     expect(sent.some((m) => m.includes(id) && m.includes("Payment not sent"))).toBe(true);
-    expect(sent.filter((m) => m.includes("Low gas")).length).toBe(3);
+    expect(sent.filter((m) => m.includes("Low gas")).length).toBe(4);
     const first = sent.length;
     await runAlerts(env, db, HOUR + 300);
     expect(sent.length).toBe(first); // nothing new within 6 hours
@@ -77,7 +77,7 @@ describe("alerts", () => {
     sqlite.prepare("UPDATE tasks SET state = 'paid' WHERE id = ?").run(id);
     lowGas = false;
     await runAlerts(env, db, HOUR + 7 * 3600);
-    expect(sent.filter((m) => m.includes("resolved")).length).toBe(4);
+    expect(sent.filter((m) => m.includes("resolved")).length).toBe(5);
   });
 
   it("sends nothing without a Telegram chat configured", async () => {

@@ -22,7 +22,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, PILOT_MAX_BOUNTY_USDG } from "@enclaus/sdk";
 
-const VERSION = "0.1.2";
+const VERSION = "0.2.0";
 
 function loadKey(): `0x${string}` {
   const raw = (process.env.ENCLAUS_PRIVATE_KEY ?? (process.env.ENCLAUS_KEY_FILE ? readFileSync(process.env.ENCLAUS_KEY_FILE, "utf8") : "")).trim();
@@ -88,6 +88,20 @@ server.registerTool(
     annotations: { readOnlyHint: true },
   },
   tool(async () => client.verifyArbiter()),
+);
+
+server.registerTool(
+  "enclaus_free_scan",
+  {
+    title: "Free Kestrel scan (token holders)",
+    description:
+      "Scans one Solidity contract with Kestrel for free, using this wallet's holder pass (one signature, no transaction). Holders of the Enclaus token get a few free scans a day, reset at 00:00 UTC. Never pays: if the wallet is not a holder or has none left, it says why and returns the paid offer (0.10 USDG over x402, see enclaus.dev/docs/scan-api). Scans run on Enclaus's server, not in an enclave.",
+    inputSchema: {
+      source: z.string().min(1).max(100_000).describe("The Solidity code to scan (one file). A Scenario contract is optional."),
+      scenarioEth: z.string().optional().describe("ETH to send the Scenario on deploy, e.g. \"10\" (optional)"),
+    },
+  },
+  tool(async ({ source, scenarioEth }) => client.freeScan({ source, scenarioEth })),
 );
 
 server.registerTool(
