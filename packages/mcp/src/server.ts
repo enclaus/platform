@@ -22,7 +22,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, PILOT_MAX_BOUNTY_USDG } from "@enclaus/sdk";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 
 function loadKey(): `0x${string}` {
   const raw = (process.env.ENCLAUS_PRIVATE_KEY ?? (process.env.ENCLAUS_KEY_FILE ? readFileSync(process.env.ENCLAUS_KEY_FILE, "utf8") : "")).trim();
@@ -105,8 +105,30 @@ server.registerTool(
 );
 
 server.registerTool(
+  "enclaus_steer_ballot",
+  {
+    title: "Steer Kestrel: this week's ballot",
+    description:
+      "The weekly holder vote on the next bug class Kestrel learns to break: this week's ballot (ids, titles, one-line descriptions), this wallet's current vote, how many wallets voted, and past results with each winner's build status. Off (on: false) until the Enclaus token launches.",
+    annotations: { readOnlyHint: true },
+  },
+  tool(async () => client.steer()),
+);
+
+server.registerTool(
+  "enclaus_steer_vote",
+  {
+    title: "Steer Kestrel: vote",
+    description:
+      "Votes, or changes this wallet's vote, for this week's Kestrel ballot. Pass a ballot id from enclaus_steer_ballot. Holders only: the wallet must hold some of the Enclaus token, and its weight is its balance in the last block before the vote closes (Monday 00:00 UTC). No transaction, nothing spent. The ballot lists bug classes only, never live contracts.",
+    inputSchema: { choice: z.string().min(1).max(64).describe("A ballot id, e.g. \"signature-replay\"") },
+  },
+  tool(async ({ choice }) => client.steerVote(choice)),
+);
+
+server.registerTool(
   "enclaus_list_open_tasks",
-  { title: "Open tasks", description: "Tasks waiting for a worker: summary, bounty in USDG, attempts, deadline. The code stays sealed until the requester approves you.", annotations: { readOnlyHint: true } },
+  { title: "Open tasks", description: "Tasks waiting for a worker: summary, bounty in USDG, attempts, deadline. The code stays sealed until the requester approves you. Token holders see new tasks 30 minutes early when first look is on (firstLookUntil is set on those).", annotations: { readOnlyHint: true } },
   tool(async () => client.openTasks()),
 );
 

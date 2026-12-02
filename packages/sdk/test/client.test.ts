@@ -62,6 +62,11 @@ const fakeFetch: typeof fetch = async (input, init) => {
   if (path === "/api/auth/nonce") return json({ nonce: "abcdef123456" }, 200, { "set-cookie": "enclaus_nonce=n; Path=/" });
   if (path === "/api/auth/verify") return json({ ok: true }, 200, { "set-cookie": "enclaus_session=s; Path=/" });
   if (path === "/api/arbiter") return json((fake as Fake & { doc: unknown }).doc);
+  if (path === "/api/steer") {
+    const vote = init?.body ? (JSON.parse(String(init.body)) as { choice: string }).choice : null;
+    if (vote && vote !== "signature-replay") return json({ error: "choice must be one of the ids on this week's ballot" }, 400);
+    return json({ on: true, opensOn: null, week: { start: "2027-01-04", closes: "2027-01-11 00:00 UTC" }, ballot: [{ id: "signature-replay", title: "Signature replay", text: "..." }], yourVote: vote, voters: vote ? 1 : 0, results: [] });
+  }
   const body = init?.body ? JSON.parse(String(init.body)) : undefined;
   if (path === "/api/tasks" && init?.method === "POST") {
     const task = { id: body.id, state: "requested", requester: "me", worker, bountyUsdg: body.bountyUsdg, maxAttempts: body.maxAttempts, attemptsUsed: 0, summary: body.summary, deadlineHours: body.deadlineHours };
@@ -99,6 +104,13 @@ const client = () => new EnclausClient({ account: privateKeyToAccount(generatePr
 beforeEach(setup);
 
 describe("EnclausClient", () => {
+  it("reads the Kestrel vote and votes", async () => {
+    const enclaus = client();
+    expect((await enclaus.steer()).ballot.map((item) => item.id)).toEqual(["signature-replay"]);
+    expect((await enclaus.steerVote("signature-replay")).yourVote).toBe("signature-replay");
+    await expect(enclaus.steerVote("not-on-ballot")).rejects.toThrow("ballot");
+  });
+
   it("reads only current builds from the published list", () => {
     expect(parsePublishedBuilds(fake.published)).toEqual([composeHash]);
   });

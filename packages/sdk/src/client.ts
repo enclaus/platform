@@ -64,6 +64,28 @@ export interface PublicTask {
   releaseTx: string | null;
   refundTx: string | null;
   createdAt?: number;
+  /** Set while the task is open to token holders only ("first look"): unix seconds when every wallet can ask. */
+  firstLookUntil?: number | null;
+}
+
+/** The weekly Kestrel vote (holder benefit III), as GET /api/steer returns it. */
+export interface SteerState {
+  /** False until the vote is switched on (after the token launches). */
+  on: boolean;
+  /** When on but not started yet: the first voting Monday (YYYY-MM-DD). */
+  opensOn: string | null;
+  week: { start: string; closes: string } | null;
+  ballot: { id: string; title: string; text: string }[];
+  /** This wallet's current choice for the week, or null. */
+  yourVote: string | null;
+  /** Wallets that voted this week (weights are decided at close). */
+  voters: number;
+  results: {
+    week: string;
+    block: number | null;
+    winner: { id: string; title: string; status: string; note: string | null } | null;
+    tallies: { id: string; title: string; votes: string; voters: number }[];
+  }[];
 }
 
 export interface VerifiedArbiter {
@@ -256,6 +278,21 @@ export class EnclausClient {
 
   async task(id: string): Promise<{ task: PublicTask; role: string; boxes: { terms?: SealedBox[] }; attempts: unknown[] }> {
     return this.api(`/api/tasks/${encodeURIComponent(id)}`);
+  }
+
+  // ---------------------------------------------------------------- steer Kestrel (token holders)
+
+  /** This week's vote on the next bug class Kestrel learns: ballot, this wallet's vote, past results. */
+  async steer(): Promise<SteerState> {
+    return this.api<SteerState>("/api/steer");
+  }
+
+  /**
+   * Votes (or changes this wallet's vote) for this week. `choice` is a ballot id from steer(). The wallet must
+   * hold some of the token; its weight is its balance in the last block before the vote closes (Monday 00:00 UTC).
+   */
+  async steerVote(choice: string): Promise<SteerState> {
+    return this.api<SteerState>("/api/steer", { choice });
   }
 
   // ---------------------------------------------------------------- worker

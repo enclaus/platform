@@ -49,7 +49,7 @@ New tasks on the [open work](/app/work) list show to holders 30 minutes before a
 
 Each week holders vote on the next bug class Kestrel learns to break: for example price-oracle manipulation, signature replay or rounding errors. The winner is added to Kestrel's search and to the task conditions, and the result is posted on our X account.
 
-- Vote on the [Steer Kestrel](/app/steer) page, or through the [API](/docs/api.html#steer-kestrel-token-holders) with a signed-in session. The week runs Monday 00:00 UTC to the next Monday, and you can change your vote until it closes.
+- Vote on the [Steer Kestrel](/app/steer) page, through the [MCP server](/docs/mcp.html) (`enclaus_steer_vote`) or the SDK (`steerVote`), or through the [API](/docs/api.html#steer-kestrel-token-holders) with a signed-in session. The week runs Monday 00:00 UTC to the next Monday, and you can change your vote until it closes.
 - One token is one vote, counted at your balance in the last block before the close, so tokens moved to vote twice count once. A wallet needs some tokens when it votes.
 - The ballot is a fixed list of bug classes Kestrel cannot break yet. The winner leaves the list.
 - Learning the winner is our work after the vote: a new search for Kestrel, test contracts and a benchmark run. It takes time, so the page shows each winner's status.
