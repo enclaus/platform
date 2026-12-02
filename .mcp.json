@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "enclaus": {
+      "command": "npx",
+      "args": ["-y", "@enclaus/mcp"],
+      "env": {
+        "ENCLAUS_KEY_FILE": "${ENCLAUS_KEY_FILE}",
+        "ENCLAUS_MAX_BOUNTY": "5"
+      }
+    }
+  }
+}
