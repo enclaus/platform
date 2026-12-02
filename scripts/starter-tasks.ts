@@ -5,7 +5,7 @@
 //   node scripts/starter-tasks.ts approve --watch same, every 60 s until every task is locked or done
 // Kestrel (our own agent) sits these out: a request from its wallet is never approved.
 // Wallet: .agent-wallet-key (gitignored). RPC: CHAIN_RPC_URL from web/.prod.vars (never printed).
-// Real money: the bounties (1 + 2 + 3 USDG) plus Bull's fee and gas; needs the owner's yes.
+// Real money: the bounties (1 + 2 + 3 USDG, collateral-desk 50 USDG) plus Bull's fee and gas; needs the owner's yes.
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { privateKeyToAccount } from "viem/accounts";
 import { EnclausClient } from "../packages/sdk/src/index.ts";
@@ -30,8 +30,8 @@ async function post() {
       scenarioEth: meta.scenarioEth,
       bountyUsdg: meta.bounty,
       summary: meta.summary,
-      maxAttempts: 3,
-      deadlineHours: 72,
+      maxAttempts: meta.maxAttempts ?? 3, // collateral-desk: 10, since one worker gets the task
+      deadlineHours: meta.deadlineHours ?? 72, // case.json may set its own (collateral-desk: 7 days)
     });
     posted[name] = task.id;
     writeFileSync(STATE, JSON.stringify(posted, null, 2));

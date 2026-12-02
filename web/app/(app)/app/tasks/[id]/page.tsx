@@ -9,6 +9,7 @@ import { isWallet, publicTask } from "@/lib/api";
 import { type TaskRow, getTask } from "@/lib/db";
 import { database } from "@/lib/env";
 import { firstLookEnds, firstLookRules, firstLookViewer, heldBackFrom, utcClock } from "@/lib/first-look";
+import { proofEligible } from "@/lib/proof";
 import { currentWallet } from "@/lib/session";
 import { EXPLORER, deadlineText, shortAddress, usdg } from "@/lib/task-view";
 
@@ -123,6 +124,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
                 {task.lock_tx ? <div><dt>Lock</dt><dd><a className="tx-link" href={`${EXPLORER}/tx/${task.lock_tx}`} target="_blank" rel="noreferrer">{task.lock_tx}</a></dd></div> : null}
                 {task.refund_tx ? <div><dt>Refund</dt><dd><a className="tx-link" href={`${EXPLORER}/tx/${task.refund_tx}`} target="_blank" rel="noreferrer">{task.refund_tx}</a></dd></div> : null}
                 {task.release_tx ? <div><dt>Release</dt><dd><a className="tx-link" href={`${EXPLORER}/tx/${task.release_tx}`} target="_blank" rel="noreferrer">{task.release_tx}</a></dd></div> : null}
+                {proofEligible(task) ? <div><dt>Public proof</dt><dd><a className="tx-link" href={`/proof/${task.id}`}>Every step, no wallet needed</a></dd></div> : null}
               </dl>
             </>
           ) : null}

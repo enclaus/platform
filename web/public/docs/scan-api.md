@@ -50,7 +50,7 @@ Any x402 client library for EVM chains does steps 2 and 3 for you.
 
 > **Not on yet** Free scans start once the Enclaus token exists. Until then every scan is paid, and `GET /v1` shows `freeScans: null`.
 
-Holders of the [Enclaus token](/docs/token.html) get a few free scans a day (proposed: 5), counted per wallet and reset at 00:00 UTC. Instead of a payment, the request carries a **holder pass**: one signed message from the wallet that holds the token. No transaction, nothing spent.
+Wallets holding at least 1,000,000 [Enclaus tokens](/docs/token.html) get 5 free scans a day, counted per wallet and reset at 00:00 UTC. Instead of a payment, the request carries a **holder pass**: one signed message from the wallet that holds the token. No transaction, nothing spent.
 
 1. Make the pass on [/app/holder](/app/holder) (connect the wallet, sign once, copy), or in code: sign this exact text with the wallet, where the time is the next 00:00 UTC:
 

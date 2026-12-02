@@ -41,7 +41,7 @@ export function withLandingToken(html: string): string {
   <div class="section__head">
     <span class="chip"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#coin"/></svg>Token</span>
     <h2 id="token-title" class="token-section__title">The Enclaus token</h2>
-    <p>Holders may join the pilot and pay less for Kestrel scans. <a href="/docs/token">What it does and does not do</a>.</p>
+    <p>Holders get free Kestrel scans, see new tasks first and vote on what Kestrel learns next. <a href="/docs/token">What it does and does not do</a>.</p>
   </div>
   ${tokenBlockHtml(address)}
 </section>`

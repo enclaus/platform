@@ -5,6 +5,7 @@ import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
 import { type Attestation, arbiterAttestation } from "@/lib/api";
 import { database } from "@/lib/env";
+import { proofTaskIds } from "@/lib/proof";
 import { marketStats } from "@/lib/stats";
 import { EXPLORER, usdg } from "@/lib/task-view";
 
@@ -27,7 +28,7 @@ async function arbiterStatus(): Promise<Attestation | null> {
 }
 
 export default async function StatsPage() {
-  const [stats, arbiter] = await Promise.all([marketStats(database()), arbiterStatus()]);
+  const [stats, arbiter, proofs] = await Promise.all([marketStats(database()), arbiterStatus(), proofTaskIds(database())]);
   const tile = (label: string, value: string | number, note?: string) => (
     <div className="tile" key={label}><span>{label}</span><b>{value}</b>{note ? <small>{note}</small> : null}</div>
   );
@@ -97,7 +98,7 @@ export default async function StatsPage() {
               <tbody>
                 {stats.recentPayouts.map((payout) => (
                   <tr key={payout.id}>
-                    <td>{payout.id}</td>
+                    <td>{proofs.has(payout.id) ? <a href={`/proof/${payout.id}`}>{payout.id}</a> : payout.id}</td>
                     <td>{usdg(payout.bountyUsdg)}</td>
                     <td>{day(payout.paidAt)}</td>
                     <td><a href={`${EXPLORER}/tx/${payout.releaseTx}`} target="_blank" rel="noreferrer">{payout.releaseTx.slice(0, 10)}…{payout.releaseTx.slice(-8)}</a></td>

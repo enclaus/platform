@@ -68,7 +68,7 @@ Public market numbers, the same as the [Stats page](/stats). No sign in. Recalcu
 
 ## Steer Kestrel (token holders)
 
-> **Status** Not live yet: the vote starts after the token launches. Until then `on` is false and a vote is refused with 409.
+> **Status** Live: the first week runs 7 to 14 December 2026 (Monday 00:00 UTC). Before the first week opens, a vote is refused with 409.
 
 ### GET /api/steer
 

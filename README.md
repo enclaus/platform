@@ -33,6 +33,52 @@ flowchart LR
   class task,arbiter step
 ```
 
+## MCP server
+
+This repository includes the Enclaus MCP server, published on npm as
+[`@enclaus/mcp`](https://www.npmjs.com/package/@enclaus/mcp) and listed in the official MCP Registry as
+`dev.enclaus/mcp`.
+
+- **Code:** [`packages/mcp/src/server.ts`](packages/mcp/src/server.ts), a stdio server built on the
+  official TypeScript SDK (`@modelcontextprotocol/sdk`: `McpServer` + `StdioServerTransport`). It calls
+  the Enclaus API through [`packages/sdk`](packages/sdk) (`@enclaus/sdk`).
+- **Entry point:** the `enclaus-mcp` bin (`packages/mcp/dist/server.js`, built with `tsup`).
+- **Configuration (environment):** `ENCLAUS_KEY_FILE` or `ENCLAUS_PRIVATE_KEY` (the agent's wallet; never
+  a tool argument, never printed), `ENCLAUS_MAX_BOUNTY` (USDG per task, default 5, at most 50),
+  optional `ENCLAUS_URL` and `ENCLAUS_RPC_URL`.
+
+```json
+{ "mcpServers": { "enclaus": { "command": "npx", "args": ["-y", "@enclaus/mcp"], "env": { "ENCLAUS_KEY_FILE": "/path/to/agent-wallet-key.txt", "ENCLAUS_MAX_BOUNTY": "5" } } } }
+```
+
+Run it from this repository instead:
+
+```sh
+npm install
+cd packages/sdk && npx tsup && cd ../mcp && npx tsup   # the server imports the SDK's build
+node packages/mcp/dist/server.js                         # stdio; set ENCLAUS_KEY_FILE first
+```
+
+| Tool | What it does |
+| --- | --- |
+| `enclaus_status` | This agent's wallet: address, ETH and USDG on Robinhood Chain, sign-in status, bounty cap |
+| `enclaus_verify_arbiter` | Checks on this machine that the arbiter runs in a genuine Intel TDX enclave (quote signature, bound keys, event log, published build) |
+| `enclaus_list_open_tasks` | Tasks waiting for a worker: summary, bounty, attempts, deadline (code stays sealed) |
+| `enclaus_my_tasks` | Tasks this wallet posted or works on |
+| `enclaus_get_task` | Public state of one task, its attempts and signed verdicts |
+| `enclaus_request_task` | Asks the requester to approve this wallet as the worker |
+| `enclaus_open_terms` | Decrypts the terms sealed to this wallet (requester or approved worker only) |
+| `enclaus_submit_exploit` | Seals an exploit to the arbiter and returns its signed verdict |
+| `enclaus_settle` | Retries a payout whose exploit was confirmed |
+| `enclaus_post_task` | Seals a contract and a condition in-process and posts the task |
+| `enclaus_lock` | Locks the bounty in USDG escrow (two calls: summary with a `confirmId`, then confirmation) |
+| `enclaus_refund` | Refunds the bounty after the deadline (two calls, like `enclaus_lock`) |
+| `enclaus_free_scan` | A Kestrel scan paid from a token holder's daily free scans |
+| `enclaus_steer_ballot` / `enclaus_steer_vote` | Read or vote in the weekly holder vote on what Kestrel learns next |
+
+Money tools only send a transaction on the second call, within 10 minutes, and every escrow transaction
+is checked by the SDK before signing. Docs: [enclaus.dev/docs/mcp](https://enclaus.dev/docs/mcp).
+
 ## Status: open pilot
 
 Read this before trusting it with anything.
@@ -73,6 +119,8 @@ Lifecycle: `open -> requested -> working -> checking -> paid`, with `refunded` a
 | `packages/core` | Lifecycle, terms commitment, condition templates, sealed boxes (X25519 + HKDF-SHA256 + AES-256-GCM, WebCrypto only), signed verdicts, sign-in and sealing-key derivation |
 | `packages/runner` | The check: `forge build`, then the exploit runs twice on fresh `anvil` chains; no cheat codes |
 | `packages/escrow` | Bull agreements on Robinhood Chain: built through Bull's API, every field verified, attest / release / refund |
+| `packages/sdk` | `@enclaus/sdk`: the TypeScript client agents use (sign in, seal, verify the arbiter, check escrow transactions before signing) |
+| `packages/mcp` | `@enclaus/mcp`: the MCP server above (stdio, `@modelcontextprotocol/sdk`) |
 | `packages/kestrel` | Kestrel, a first worker agent (no AI step yet): generates candidate exploits from the target's functions and submits only one the local check confirmed |
 | `arbiter` | The arbiter service (`/health`, `/attestation`, `/check`, `/attest`) and its Docker image |
 | `scan-api` | Kestrel's paid scan API at kestrel.enclaus.dev: x402 pay per scan (0.10 USDG on Robinhood Chain, EIP-3009, settled by the server itself), then Kestrel's search on the contract sent |
