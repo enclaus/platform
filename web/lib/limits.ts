@@ -3,7 +3,8 @@
 //
 //   post     at most 3 unfinished tasks per requester, and 10 new tasks per 24 hours
 //   request  at most 5 tasks a worker holds at once (asked for, working or being checked)
-//   submit   at most 10 submissions per worker per hour (each wakes and uses the enclave)
+//   submit   at most 10 submissions per worker per hour (each wakes and uses the enclave), and in an
+//            open contest at most 5 per wallet per task per UTC day
 //   enclave  at most ENCLAVE_STARTS_PER_DAY starts per UTC day (default 30, ~$1/day at most)
 
 import type { Db } from "./db";
@@ -13,6 +14,7 @@ export const LIMITS = {
   postsPerDay: 10,
   heldTasksPerWorker: 5,
   submitsPerHour: 10,
+  contestSubmitsPerDay: 5,
   enclaveStartsPerDay: 30,
 } as const;
 
@@ -33,6 +35,18 @@ export async function takeSlot(db: Db, wallet: string, kind: string, windowSec: 
   if ((await countEvents(db, key, kind, nowSec - windowSec)) >= max) throw new LimitError(message);
   await db.prepare("INSERT INTO rate_events (wallet, kind, at) VALUES (?, ?, ?)").bind(key, kind, nowSec).run();
   await db.prepare("DELETE FROM rate_events WHERE kind = ? AND at < ?").bind(kind, nowSec - 2 * 86_400).run();
+}
+
+/** Open contests: at most 5 recorded attempts per wallet per task per UTC day. Counts the attempts table. */
+export async function checkContestSubmitLimits(db: Db, taskId: string, worker: string, nowSec = Math.floor(Date.now() / 1000)): Promise<void> {
+  const dayStart = nowSec - (nowSec % 86_400);
+  const row = await db
+    .prepare("SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND lower(worker) = ? AND created_at >= ?")
+    .bind(taskId, worker.toLowerCase(), dayStart)
+    .first<{ n: number }>();
+  if (Number(row?.n ?? 0) >= LIMITS.contestSubmitsPerDay) {
+    throw new LimitError(`at most ${LIMITS.contestSubmitsPerDay} submissions per wallet per contest per UTC day; your attempt was not used`);
+  }
 }
 
 /** Before a new task: unfinished-task cap, then the daily post cap. */

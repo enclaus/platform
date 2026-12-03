@@ -42,7 +42,7 @@ export function firstLookRules(): FirstLookRules | null {
 let starterCache: { key: string; address: Address | null } | null = null;
 
 /** The starter requester's address, derived from its key (the key itself never leaves this function). */
-function starterWallet(): Address | null {
+export function starterWallet(): Address | null {
   const raw = appEnv().STARTER_REQUESTER_KEY;
   const key = typeof raw === "string" ? raw.trim() : "";
   if (starterCache?.key === key) return starterCache.address;

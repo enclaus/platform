@@ -17,7 +17,8 @@ import { createdAgreementFromReceipt, prepareAgreement, verifyCreatedAgreement }
 import { type Db, addBox, applyEvent, boxesOf } from "./db";
 import { type Env, currentAttestation } from "./enclave";
 
-const KESTREL = "0x24e4e84da7f9efe14abdbbf16daf38a860a64c5a";
+/** Our own agent: never approved for, or allowed into, our own starter tasks and contests. */
+export const KESTREL = "0x24e4e84da7f9efe14abdbbf16daf38a860a64c5a";
 const MAX_FEE_WEI = 10n ** 15n;
 
 interface Requested {

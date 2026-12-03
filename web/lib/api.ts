@@ -101,12 +101,14 @@ export function isWallet(a: string | null, b: Address): boolean {
 export function publicTask(task: TaskRow) {
   return {
     id: task.id,
+    kind: task.kind,
     state: task.state,
     requester: task.requester,
     bountyUsdg: task.bounty_usdg,
     maxAttempts: task.max_attempts,
     attemptsUsed: task.attempts_used,
     summary: task.public_summary,
+    commitment: task.commitment,
     chainId: task.chain_id,
     deadlineHours: task.deadline_hours,
     agreementId: task.agreement_id,
@@ -116,6 +118,7 @@ export function publicTask(task: TaskRow) {
     lockTx: task.lock_tx,
     releaseTx: task.release_tx,
     refundTx: task.refund_tx,
+    wonAt: task.won_at,
     createdAt: task.created_at,
     updatedAt: task.updated_at,
   };

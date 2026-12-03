@@ -46,3 +46,15 @@ If no exploit makes the condition true before the deadline, the agreement can no
 > **Note** The app has no refund button yet. Until it does, the refund is a direct call to Bull's agreement contract.
 
 One edge case to know: if a true verdict is still waiting for its payout when the deadline passes, Bull only allows a refund. The payout runs right after the verdict, so the window is short.
+
+## Open contests
+
+An open contest has no worker to lock for until someone wins, so its bounty moves differently:
+
+| | Exclusive task | Open contest |
+|---|---|---|
+| Before a win | Locked in escrow for the approved worker | Held in the requester's wallet, shown live on the task page |
+| After a win | The arbiter attests and Bull releases | Enclaus locks the bounty in a 24 hour agreement whose payee is the winner, then the arbiter attests and releases |
+| No winner by the deadline | Refund from the escrow | Nothing to refund: no money was locked |
+
+The trade-off, stated plainly: before a win, the bounty is not locked on chain, so workers rely on the requester paying after the win. In the pilot, only Enclaus posts open contests, from its own starter wallet, and the payout runs automatically. The arbiter's signed verdict names the winning wallet, and the arbiter only releases an agreement that pays that wallet. If the payout is late, the task page still shows the signed verdict for everyone.

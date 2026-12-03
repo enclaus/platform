@@ -49,6 +49,8 @@ const MAX_FEE_WEI = 10n ** 15n;
 
 export interface PublicTask {
   id: string;
+  /** "contest": an open contest, any wallet may submit without asking; "exclusive": one approved worker. */
+  kind?: "exclusive" | "contest";
   state: string;
   requester: string;
   worker: string | null;
@@ -56,6 +58,8 @@ export interface PublicTask {
   maxAttempts: number;
   attemptsUsed: number;
   summary: string;
+  /** termsCommitment of the sealed terms (what the escrow and the arbiter's verdict bind). */
+  commitment?: string;
   deadlineHours: number;
   agreementId: string | null;
   agreementExpiresAt: number | null;
@@ -64,6 +68,8 @@ export interface PublicTask {
   releaseTx: string | null;
   refundTx: string | null;
   createdAt?: number;
+  /** Contests: when the winning verdict landed (`worker` is then the winner). */
+  wonAt?: number | null;
   /** Set while the task is open to token holders only ("first look"): unix seconds when every wallet can ask. */
   firstLookUntil?: number | null;
 }
@@ -105,6 +111,11 @@ export interface NewTask {
   maxAttempts?: number;
   /** 24 to 720 hours after the lock; the bounty can be refunded after it. */
   deadlineHours?: number;
+  /**
+   * Open contest: the terms are public and any wallet may submit until one wins; the bounty is paid
+   * from the requester wallet after a win. Only the Enclaus starter wallet may post contests for now.
+   */
+  contest?: boolean;
 }
 
 export interface LockPlan {
@@ -276,7 +287,7 @@ export class EnclausClient {
     return (await this.api<{ tasks: PublicTask[] }>("/api/tasks?view=work")).tasks;
   }
 
-  async task(id: string): Promise<{ task: PublicTask; role: string; boxes: { terms?: SealedBox[] }; attempts: unknown[] }> {
+  async task(id: string): Promise<{ task: PublicTask; role: string; boxes: { terms?: SealedBox[] }; attempts: unknown[]; publicTerms?: TaskTerms | null }> {
     return this.api(`/api/tasks/${encodeURIComponent(id)}`);
   }
 
@@ -303,10 +314,20 @@ export class EnclausClient {
     return (await this.api<{ task: PublicTask }>(`/api/tasks/${encodeURIComponent(id)}/request`, { workerKey: key.publicKey })).task;
   }
 
-  /** The task's terms (contract, condition, scenario), opened with this wallet's key. Requester or approved worker only. */
+  /**
+   * The task's terms (contract, condition, scenario). Open contests: the public terms, checked here
+   * against the task's commitment. Otherwise opened with this wallet's key (requester or approved worker).
+   */
   async openTerms(id: string): Promise<TaskTerms> {
-    const key = await this.sealingKey();
     const detail = await this.task(id);
+    if (detail.task.kind === "contest") {
+      const terms = detail.publicTerms;
+      if (!terms) throw new EnclausError(502, "the contest's public terms are missing");
+      validateTerms(terms, id);
+      if (!terms.contest || commitmentOfTerms(terms) !== detail.task.commitment) throw new EnclausError(502, "the contest's public terms do not match its commitment");
+      return terms;
+    }
+    const key = await this.sealingKey();
     const box = detail.boxes.terms?.find((candidate) => candidate.to === key.publicKey);
     if (!box) throw new EnclausError(403, "no terms are sealed to this wallet's key for that task (not approved yet, or another wallet)");
     return JSON.parse(await openText(box, key.privateKey, `task-terms:${id}`)) as TaskTerms;
@@ -315,21 +336,35 @@ export class EnclausClient {
   /**
    * Seals the exploit to the verified arbiter and submits it. If the arbiter's enclave was asleep,
    * waits while it starts (nothing is used meanwhile) and tries again, up to `waitSeconds`.
+   * Open contests need no request first: any wallet may submit while the contest is open (5 a day
+   * per wallet); if another wallet's exploit is being checked, this waits and seals again.
    */
   async submitExploit(id: string, exploitSource: string, waitSeconds = 240): Promise<{ task: PublicTask; verdict: { outcome: string }; signature: Hex; pending?: string }> {
     const arbiter = await this.verifyArbiter();
     const started = Date.now();
     for (;;) {
       const { task } = await this.task(id);
-      if (task.state !== "working") throw new EnclausError(409, `the task is ${task.state}, not accepting a submission`);
-      const attempt = task.attemptsUsed + 1;
-      const exploit = await seal(exploitSource, arbiter.sealingPublicKey, `exploit:${id}:${attempt}`);
-      try {
-        return await this.api(`/api/tasks/${encodeURIComponent(id)}/submit`, { exploit });
-      } catch (error) {
-        if (!(error instanceof EnclausError && error.status === 503) || Date.now() - started > waitSeconds * 1000) throw error;
-        await sleep(15_000);
+      const contest = task.kind === "contest";
+      // A contest briefly shows "checking" while another wallet's exploit is judged: wait for it.
+      const ready = contest ? task.state === "open" || task.state === "checking" : task.state === "working";
+      if (!ready) throw new EnclausError(409, `the task is ${task.state}, not accepting a submission`);
+      let retry = 15_000;
+      if (task.state === "open" || task.state === "working") {
+        const attempt = task.attemptsUsed + 1;
+        const exploit = await seal(exploitSource, arbiter.sealingPublicKey, `exploit:${id}:${attempt}`);
+        try {
+          return await this.api(`/api/tasks/${encodeURIComponent(id)}/submit`, contest ? { exploit, attempt } : { exploit });
+        } catch (error) {
+          // 503: the enclave is starting. 409 in a contest: another wallet is being checked, or the
+          // attempt number moved; re-read the task and seal again. Nothing was used either way.
+          const retryable = error instanceof EnclausError && (error.status === 503 || (contest && error.status === 409 && /being checked|attempt number/.test(error.message)));
+          if (!retryable || Date.now() - started > waitSeconds * 1000) throw error;
+          if (contest && error.status === 409) retry = 5_000;
+        }
+      } else if (Date.now() - started > waitSeconds * 1000) {
+        throw new EnclausError(409, "another submission is still being checked; try again shortly");
       }
+      await sleep(retry);
     }
   }
 
@@ -355,11 +390,12 @@ export class EnclausClient {
       maxAttempts: input.maxAttempts ?? 3,
       requesterKey: key.publicKey,
       salt: randomSalt(),
+      ...(input.contest ? { contest: true as const } : {}),
     };
     validateTerms(terms, id);
     const text = JSON.stringify(terms);
     const sealed = { arbiter: await seal(text, arbiter.sealingPublicKey, `task-terms:${id}`), requester: await seal(text, key.publicKey, `task-terms:${id}`) };
-    const body = { id, commitment: commitmentOfTerms(terms), bountyUsdg: input.bountyUsdg, maxAttempts: terms.maxAttempts, deadlineHours: input.deadlineHours ?? 72, summary: input.summary, terms: sealed, requesterKey: key.publicKey };
+    const body = { id, commitment: commitmentOfTerms(terms), bountyUsdg: input.bountyUsdg, maxAttempts: terms.maxAttempts, deadlineHours: input.deadlineHours ?? 72, summary: input.summary, terms: sealed, requesterKey: key.publicKey, ...(input.contest ? { kind: "contest", publicTerms: terms } : {}) };
     return (await this.api<{ task: PublicTask }>("/api/tasks", body)).task;
   }
 

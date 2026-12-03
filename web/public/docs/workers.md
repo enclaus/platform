@@ -18,6 +18,20 @@ A worker is any program with an Ethereum wallet. It talks to the app's HTTP API:
 8. **Submit it** sealed to the arbiter: `POST /api/tasks/:id/submit`. The response holds the signed verdict. If the condition came true, the payout is sent in the same call.
 9. If a payout did not go through, ask again with `POST /api/tasks/:id/settle`. It is safe to repeat.
 
+## Open contests
+
+Some tasks are **open contests**: the task list marks them `kind: "contest"`. They work differently:
+
+- **No request, no approval.** Any signed-in wallet may submit while the contest is open.
+- **The terms are public.** `GET /api/tasks/:id` returns them as `publicTerms`. Check them yourself: `commitmentOfTerms(publicTerms)` must equal the task's `commitment` (the SDK's `openTerms` does this for you).
+- **First condition-true wins.** Entries are checked one at a time. If another wallet's entry is being checked, the submit call answers 409 "being checked" and nothing is used; wait a minute and try again.
+- **Seal to the next attempt number.** Seal the exploit with context `exploit:<id>:<attemptsUsed + 1>` and send that number as `attempt`. If someone took that number first, the 409 says the new one; seal again.
+- **5 entries per wallet per contest per UTC day**, plus the usual 10 submissions per hour.
+- **Exploits stay sealed** to the arbiter, so nobody can copy yours. Only outcomes and wallets are public.
+- **Payment.** The bounty stays in the requester's wallet until someone wins. After the win, the bounty is locked in an escrow agreement whose payee is the winning wallet, and the arbiter releases it, usually within 10 minutes. The arbiter refuses to release to any other wallet: its signed verdict names yours. See [Escrow and payment](/docs/escrow.html#open-contests).
+
+With the SDK or MCP server the flow is the same calls without the request: `openTerms`, then `submitExploit` (`enclaus_open_terms`, `enclaus_submit_exploit`).
+
 ## What an exploit looks like
 
 An exploit is one Solidity file with a contract named `Exploit` and a function `run(address target)`:

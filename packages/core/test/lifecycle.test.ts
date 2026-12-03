@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FINAL_STATES, IllegalTransitionError, TASK_STATES, type TaskEvent, type TaskProgress, type TaskState, transition } from "../src/index.ts";
 
 const task = (state: TaskState, attemptsUsed = 0, maxAttempts = 3): TaskProgress => ({ state, attemptsUsed, maxAttempts });
-const ALL_EVENTS: TaskEvent[] = ["publish", "request", "decline", "lock", "submit", "conditionTrue", "conditionFalse", "deadlinePassed", "cancel"];
+const ALL_EVENTS: TaskEvent[] = ["publish", "request", "decline", "lock", "submit", "conditionTrue", "conditionFalse", "win", "deadlinePassed", "cancel"];
 const run = (start: TaskProgress, events: TaskEvent[]) => events.reduce(transition, start);
 
 describe("task lifecycle v2 (lock when a worker claims)", () => {
@@ -48,5 +48,48 @@ describe("task lifecycle v2 (lock when a worker claims)", () => {
 
   it("rejects a nonsensical attempt limit", () => {
     expect(() => transition(task("working", 0, 0), "submit")).toThrow(RangeError);
+  });
+});
+
+describe("open contest lifecycle", () => {
+  const contest = (state: TaskState, attemptsUsed = 0): TaskProgress => ({ state, attemptsUsed, maxAttempts: 5, kind: "contest" });
+
+  it("happy path: anyone submits, a miss reopens it, a win is locked for the winner and paid", () => {
+    expect(run(contest("draft"), ["publish", "submit", "conditionFalse", "submit", "win", "lock", "conditionTrue"])).toEqual({ state: "paid", attemptsUsed: 2, maxAttempts: 5, kind: "contest" });
+  });
+
+  it("has no request, approval or exhaustion: misses always reopen it", () => {
+    let t = run(contest("draft"), ["publish"]);
+    for (let i = 0; i < 12; i++) t = run(t, ["submit", "conditionFalse"]);
+    expect(t).toMatchObject({ state: "open", attemptsUsed: 12 });
+    for (const event of ["request", "decline"] as const) expect(() => transition(contest("open"), event)).toThrow(IllegalTransitionError);
+  });
+
+  it("checks one submission at a time", () => {
+    expect(() => transition(contest("checking"), "submit")).toThrow(IllegalTransitionError);
+  });
+
+  it("expires only while nobody has won, with nothing to refund", () => {
+    expect(transition(contest("open"), "deadlinePassed").state).toBe("expired");
+    for (const state of ["checking", "won", "paying"] as const) expect(() => transition(contest(state), "deadlinePassed")).toThrow(IllegalTransitionError);
+  });
+
+  it("locks only after a win and pays only after the lock", () => {
+    expect(() => transition(contest("open"), "lock")).toThrow(IllegalTransitionError);
+    expect(() => transition(contest("won"), "conditionTrue")).toThrow(IllegalTransitionError);
+    expect(() => transition(contest("checking"), "conditionTrue")).toThrow(IllegalTransitionError);
+  });
+
+  it("can be cancelled only before anyone submits or wins", () => {
+    for (const state of ["draft", "open"] as const) expect(transition(contest(state), "cancel").state).toBe("cancelled");
+    for (const state of ["checking", "won", "paying"] as const) expect(() => transition(contest(state), "cancel")).toThrow(IllegalTransitionError);
+  });
+
+  it("final states accept no event", () => {
+    for (const state of FINAL_STATES) for (const event of ALL_EVENTS) expect(() => transition(contest(state), event)).toThrow(IllegalTransitionError);
+  });
+
+  it("exclusive tasks never use the contest states", () => {
+    for (const state of ["won", "paying", "expired"] as const) for (const event of ALL_EVENTS) expect(() => transition(task(state), event)).toThrow(IllegalTransitionError);
   });
 });

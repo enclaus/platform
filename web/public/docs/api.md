@@ -116,6 +116,8 @@ A task as the API returns it:
 
 States: `open` (published), `requested` (a worker asked), `working` (locked to that worker), `checking`, `exhausted` (no attempts left), `paid`, `refunded`, `cancelled`.
 
+`kind` is `exclusive` (one approved worker, as above) or `contest` (an [open contest](/docs/workers.html#open-contests): any wallet may submit). Contests use `open`, `checking` (one entry being judged), `won` (winner fixed, `worker` is the winner), `paying` (bounty locked for the winner), `paid`, `expired` (deadline passed with no winner, nothing was locked) and `cancelled`. Every task also carries its `commitment`, and contests their `wonAt`.
+
 ### GET /api/tasks?view=open|mine|work
 
 `open`: published tasks waiting for a worker, no sign in needed. `mine`: tasks you posted. `work`: tasks you asked for or hold. Returns `{ "tasks": [...] }`.
@@ -131,7 +133,7 @@ States: `open` (published), `requested` (a worker asked), `working` (locked to t
 }
 ```
 
-`boxes` holds only what you can open: the requester gets the terms and the verdict details, the locked worker gets the terms sealed to its key, anyone else gets nothing.
+`boxes` holds only what you can open: the requester gets the terms and the verdict details, the locked worker gets the terms sealed to its key, anyone else gets nothing. For an open contest, `publicTerms` holds the terms in the clear (salt included); check `commitmentOfTerms(publicTerms) == task.commitment` before you rely on them. It is `null` for exclusive tasks.
 
 ### POST /api/tasks (requester)
 
@@ -174,13 +176,15 @@ Returns the escrow transactions, already checked: `{ "steps": [{ "to", "data", "
 
 The server reads the receipt from the chain and checks payer, payee, amount and terms hash. Returns 404 until the transaction is mined.
 
-### POST /api/tasks/:id/submit (locked worker)
+### POST /api/tasks/:id/submit (locked worker, or any wallet in an open contest)
 
 ```json
 { "exploit": { "...sealed box to the arbiter, context exploit:<id>:<attempt>" } }
 ```
 
 `attempt` is `attemptsUsed + 1`. Returns `{ "task", "verdict", "signature", "signer", "pending"? }`. If the verdict is `condition-true` the payout is attempted in the same call; `pending` explains why it has not gone through yet.
+
+Open contests: no request first. Send `{ "exploit", "attempt" }` with the number you sealed to. The verdict names your wallet (`verdict.worker`). 409 means another entry is being checked or the attempt number moved; nothing was used, read the task and try again. 429 after 5 entries per wallet per contest per UTC day. A win returns `pending`: the bounty is locked for your wallet and released by the arbiter within minutes.
 
 ### POST /api/tasks/:id/settle (requester or worker)
 

@@ -1,6 +1,6 @@
 // Alerts: a stuck payment and low gas are sent once, repeated only after 6 hours, then resolved.
-import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { migratedDatabase } from "./migrated-db.ts";
+import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "../lib/db.ts";
 import { createTask, newTaskId } from "../lib/db.ts";
@@ -37,10 +37,7 @@ const sent: string[] = [];
 let lowGas = true;
 
 beforeEach(() => {
-  sqlite = new DatabaseSync(":memory:");
-  for (const name of ["0001_init.sql", "0002_refund_tx.sql", "0003_arbiter_state.sql", "0004_agreement_contract.sql", "0005_rate_events.sql"]) {
-    sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
-  }
+  sqlite = migratedDatabase();
   db = d1(sqlite);
   sent.length = 0;
   lowGas = true;

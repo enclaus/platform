@@ -1,4 +1,5 @@
 // GET /api/tasks/:id   public metadata for anyone; sealed boxes only for the people who can open them.
+// Open contests also return their terms in the clear (publicTerms): anyone may enter.
 import { NextResponse } from "next/server";
 import { ApiError, isWallet, publicTask, route } from "@/lib/api";
 import { boxesOf, getTask } from "@/lib/db";
@@ -26,5 +27,6 @@ export const GET = route(async (_request: Request, { params }: { params: Promise
   // First look: while set and in the future, only token holders (and the requester) can ask for it.
   const ends = firstLookEnds(task, firstLookRules());
   const firstLookUntil = ends !== null && ends > Math.floor(Date.now() / 1000) ? ends : null;
-  return NextResponse.json({ task: { ...publicTask(task), firstLookUntil }, role: isRequester ? "requester" : isWorker ? "worker" : "viewer", boxes, attempts });
+  const publicTerms = task.kind === "contest" && task.public_terms ? JSON.parse(task.public_terms) : null;
+  return NextResponse.json({ task: { ...publicTask(task), firstLookUntil }, publicTerms, role: isRequester ? "requester" : isWorker ? "worker" : "viewer", boxes, attempts });
 });

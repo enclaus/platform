@@ -4,6 +4,9 @@ import Link from "next/link";
 import { PageHead, StateBox } from "@/components/PageHead";
 import { StatusBadge } from "@/components/StatusBadge";
 import { TaskActions } from "@/components/TaskActions";
+import { ContestActions } from "@/components/ContestActions";
+import type { TaskTerms } from "@enclaus/core";
+import { contestBountyHeld } from "@/lib/contest";
 import { TaskLiveRefresh } from "@/components/TaskLiveRefresh";
 import { isWallet, publicTask } from "@/lib/api";
 import { type TaskRow, getTask } from "@/lib/db";
@@ -18,6 +21,7 @@ export const dynamic = "force-dynamic";
 
 interface AttemptRow {
   attempt: number;
+  worker: string;
   outcome: string | null;
   created_at: number;
 }
@@ -36,7 +40,7 @@ function lifecycle(task: TaskRow, attempts: AttemptRow[]) {
   const locked = task.agreement_id !== null;
   const won = attempts.find((a) => a.outcome === "condition-true");
   const reached =
-    { draft: 0, open: 1, requested: 1, cancelled: 1, working: 2, exhausted: 2, checking: won ? 3 : 2, paid: 4, refunded: 4 }[task.state];
+    { draft: 0, open: 1, requested: 1, cancelled: 1, working: 2, exhausted: 2, checking: won ? 3 : 2, paid: 4, refunded: 4, won: 3, paying: 3, expired: 1 }[task.state];
   const steps: [string, React.ReactNode, string][] = [
     ["Sealed", <>Commitment <code>{task.commitment.slice(0, 18)}…</code></>, when(task.created_at)],
     ["Worker approved", task.worker ? `${shortAddress(task.worker)}${locked ? "" : " asked to take it"}` : "Waiting for a worker to ask", ""],
@@ -47,6 +51,27 @@ function lifecycle(task: TaskRow, attempts: AttemptRow[]) {
   const cls = (i: number) => {
     if (task.state === "paid" && i === 4) return "is-pass";
     if ((task.state === "refunded" && i === 4) || (task.state === "cancelled" && i === 1) || (task.state === "exhausted" && i === 3)) return "is-fail";
+    if (i < reached + (task.state === "paid" ? 1 : 0)) return "is-done";
+    if (i === reached) return "is-now";
+    return "is-todo";
+  };
+  return steps.map(([name, text, time], i) => ({ name, text, time, cls: cls(i) }));
+}
+
+/** Open contest: published, open to every wallet, won, locked for the winner, paid. */
+function contestLifecycle(task: TaskRow, attempts: AttemptRow[]) {
+  const won = attempts.find((a) => a.outcome === "condition-true");
+  const reached = { draft: 0, open: 1, checking: 1, cancelled: 1, expired: 1, won: 2, paying: 3, paid: 4 }[task.state as string] ?? 1;
+  const steps: [string, React.ReactNode, string][] = [
+    ["Published", <>Commitment <code>{task.commitment.slice(0, 18)}…</code>, terms public below</>, when(task.created_at)],
+    ["Open to every wallet", task.state === "expired" ? "Ended without a winner" : `${attempts.length} ${attempts.length === 1 ? "entry" : "entries"} so far, no request needed`, ""],
+    ["Won", won ? `${shortAddress(won.worker)}, entry ${won.attempt}: condition true` : "The first condition-true verdict wins", won ? when(won.created_at) : ""],
+    ["Locked for the winner", task.agreement_id ? <>{usdg(task.bounty_usdg)} in escrow agreement #{task.agreement_id}, payee the winner</> : "The bounty is locked for the winner's wallet after the win", ""],
+    ["Paid", task.state === "paid" ? `${usdg(task.bounty_usdg)} released to ${shortAddress(task.worker)}` : "The arbiter releases only to the wallet its verdict names", task.state === "paid" ? when(task.updated_at) : ""],
+  ];
+  const cls = (i: number) => {
+    if (task.state === "paid" && i === 4) return "is-pass";
+    if ((task.state === "cancelled" || task.state === "expired") && i === 1) return "is-fail";
     if (i < reached + (task.state === "paid" ? 1 : 0)) return "is-done";
     if (i === reached) return "is-now";
     return "is-todo";
@@ -69,8 +94,11 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   }
   const wallet = await currentWallet();
   const role = wallet && isWallet(task.requester, wallet) ? "requester" : wallet && isWallet(task.worker, wallet) ? "worker" : "viewer";
-  const attempts = (await db.prepare("SELECT attempt, outcome, created_at FROM attempts WHERE task_id = ? ORDER BY attempt").bind(id).all<AttemptRow>()).results;
-  const steps = lifecycle(task, attempts);
+  const attempts = (await db.prepare("SELECT attempt, worker, outcome, created_at FROM attempts WHERE task_id = ? ORDER BY attempt").bind(id).all<AttemptRow>()).results;
+  const contest = task.kind === "contest";
+  const steps = contest ? contestLifecycle(task, attempts) : lifecycle(task, attempts);
+  const publicTerms = contest && task.public_terms ? (JSON.parse(task.public_terms) as TaskTerms) : null;
+  const held = contest && ["open", "checking", "won"].includes(task.state) ? await contestBountyHeld(task.requester) : null;
   // First look: holders (and the requester) can ask now; everyone else sees when it opens.
   const rules = firstLookRules();
   const now = Math.floor(Date.now() / 1000);
@@ -86,8 +114,10 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
       <PageHead
         eyebrow={`Task ${task.id}`}
         title={task.public_summary}
-        lead={`Exploit check · Robinhood Chain · ${usdg(task.bounty_usdg)} · deadline ${deadlineText(task.deadline_hours)} after lock`}
-        right={<StatusBadge state={task.state} />}
+        lead={contest
+          ? `Open contest · Robinhood Chain · ${usdg(task.bounty_usdg)} · open until ${when(task.created_at + task.deadline_hours * 3600)} UTC`
+          : `Exploit check · Robinhood Chain · ${usdg(task.bounty_usdg)} · deadline ${deadlineText(task.deadline_hours)} after lock`}
+        right={<StatusBadge state={task.state} kind={task.kind} />}
       />
       <div className="cols">
         <div>
@@ -103,19 +133,31 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
               ))}
             </ol>
           </section>
-          <div className="section-title"><h2>Attempts</h2><span>{task.attempts_used} of {task.max_attempts}</span></div>
+          {publicTerms ? (
+            <section className="block">
+              <div className="block__head"><h2>The contract and condition</h2><span>Public for this contest</span></div>
+              {held ? (
+                <p className="hint">
+                  Bounty held in the requester wallet <a className="tx-link" href={`${EXPLORER}/address/${task.requester}`} target="_blank" rel="noreferrer">{shortAddress(task.requester)}</a>
+                  {held.balance !== null ? `, which holds ${usdg(held.balance)} right now` : ""}. It is locked for the winner right after a win.
+                </p>
+              ) : null}
+              <pre className="sealed-view">{`condition: ${JSON.stringify(publicTerms.condition)}\nscenario:  ${publicTerms.target.kind === "source" ? `${publicTerms.target.scenarioEth} ETH` : publicTerms.target.address}\n\n${publicTerms.target.kind === "source" ? publicTerms.target.source : ""}`}</pre>
+            </section>
+          ) : null}
+          <div className="section-title"><h2>{contest ? "Entries" : "Attempts"}</h2><span>{contest ? `${attempts.length} so far` : `${task.attempts_used} of ${task.max_attempts}`}</span></div>
           {attempts.length ? (
             <div className="attempts">
               {attempts.map((a) => (
                 <div className="attempt" key={a.attempt}>
-                  <b>0{a.attempt}</b>
-                  <span>{OUTCOME_TEXT[a.outcome ?? ""] ?? "Checking"}</span>
+                  <b>{String(a.attempt).padStart(2, "0")}</b>
+                  <span>{contest ? `${shortAddress(a.worker)}: ` : ""}{OUTCOME_TEXT[a.outcome ?? ""] ?? "Checking"}</span>
                   <span className={`status ${a.outcome === "condition-true" ? "status--pass" : "status--info"}`}>{when(a.created_at)}</span>
                 </div>
               ))}
             </div>
           ) : (
-            <p className="hint">No attempts yet.</p>
+            <p className="hint">{contest ? "No entries yet." : "No attempts yet."}</p>
           )}
           {task.lock_tx || task.release_tx || task.refund_tx ? (
             <>
@@ -130,7 +172,11 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
           ) : null}
         </div>
         <aside>
-          <TaskActions task={publicTask(task)} role={role} wallet={wallet} paymentPending={task.state === "checking" && task.winning_attempt !== null} firstLook={firstLook} />
+          {contest ? (
+            <ContestActions task={publicTask(task)} isRequester={role === "requester"} wallet={wallet} />
+          ) : (
+            <TaskActions task={publicTask(task)} role={role} wallet={wallet} paymentPending={task.state === "checking" && task.winning_attempt !== null} firstLook={firstLook} />
+          )}
         </aside>
       </div>
     </>

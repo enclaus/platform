@@ -66,8 +66,25 @@ export async function findProblems(env: Env, db: Db, options: { hourly: boolean;
     found.push({ key: "starter-lock", message: `A starter-task lock was interrupted while sending (${interrupted.results.map((row) => row.key.slice(13)).join(", ")}). Check the requester wallet's last transactions before anything else is sent.` });
   }
 
+  // Open contests (lib/contest-payout.ts): an interrupted payout lock, a short starter wallet, a winner unpaid for 30 minutes.
+  const contestSending = await db.prepare("SELECT key FROM arbiter_state WHERE key LIKE 'contest-pay:%' AND value = 'sending'").all<{ key: string }>();
+  if (contestSending.results.length) {
+    found.push({ key: "contest-lock", message: `A contest payout lock was interrupted while sending (${contestSending.results.map((row) => row.key.slice(12)).join(", ")}). Check the starter wallet's last transactions before anything else is sent.` });
+  }
+  const short = await db.prepare("SELECT key, value FROM arbiter_state WHERE key LIKE 'contest-short:%'").all<{ key: string; value: string }>();
+  for (const row of short.results) {
+    found.push({ key: `contest-short-${row.key.slice(14)}`, message: `Contest ${row.key.slice(14)} has a winner, but the starter wallet holds less than ${row.value} USDG. Top it up; the payout runs on its own after that.` });
+  }
+  const unpaid = await db
+    .prepare("SELECT id FROM tasks WHERE kind = 'contest' AND state IN ('won', 'paying') AND won_at < ? ORDER BY won_at LIMIT 5")
+    .bind(nowSec - 1800)
+    .all<{ id: string }>();
+  if (unpaid.results.length) {
+    found.push({ key: "contest-unpaid", message: `A contest winner has waited 30+ minutes for payment (${unpaid.results.map((row) => row.id).join(", ")}).` });
+  }
+
   const stuck = await db
-    .prepare("SELECT id FROM tasks WHERE state = 'checking' AND updated_at < ? ORDER BY updated_at LIMIT 5")
+    .prepare("SELECT id FROM tasks WHERE state = 'checking' AND kind = 'exclusive' AND updated_at < ? ORDER BY updated_at LIMIT 5")
     .bind(nowSec - 1800)
     .all<{ id: string }>();
   if (stuck.results.length) {

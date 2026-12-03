@@ -12,7 +12,8 @@ import { type TaskTerms, generateKeyPair, openText, seal, verdictFromJson, verif
 import type { Verdict as RunVerdict } from "@enclaus/runner";
 import { loadOrCreateKeys } from "../src/keys.ts";
 import { createArbiterService } from "../src/service.ts";
-import { SettlementStore } from "../src/settle.ts";
+import { expectedTermsHash } from "@enclaus/escrow";
+import { SettlementError, SettlementStore, checkAgreementForRecord } from "../src/settle.ts";
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../fixtures");
 const fixture = (name: string, file: string) => readFileSync(path.join(FIXTURES, name, file), "utf8");
@@ -110,6 +111,30 @@ describe("arbiter service (stubbed runner)", () => {
     expect((await response.json()).error).toMatch(/no attempts left/);
   });
 
+  it("signs the submitting wallet into the verdict when given", async () => {
+    const worker = "0x2222222222222222222222222222222222222222";
+    const body = await (await post(arbiter.url, { ...(await sealedRequest(arbiter.sealingPublicKey, requester.publicKey)), worker })).json();
+    const verdict = verdictFromJson(body.verdict);
+    expect(verdict.worker).toBe(worker);
+    expect(await verifyVerdict(verdict, body.signature, arbiter.signer)).toBe(true);
+    expect(await verifyVerdict({ ...verdict, worker: "0x3333333333333333333333333333333333333333" }, body.signature, arbiter.signer)).toBe(false);
+    expect((await post(arbiter.url, { ...(await sealedRequest(arbiter.sealingPublicKey, requester.publicKey)), worker: "0x12" })).status).toBe(400);
+  });
+
+  it("judges contests past the task-wide cap, and only with the submitting wallet", async () => {
+    const worker = "0x2222222222222222222222222222222222222222";
+    const contest = await sealedRequest(arbiter.sealingPublicKey, requester.publicKey, { maxAttempts: 1, contest: true }, "contract Exploit {}", "c1", 25);
+    const noWorker = await post(arbiter.url, contest);
+    expect(noWorker.status).toBe(400);
+    expect((await noWorker.json()).error).toMatch(/worker/);
+    const response = await post(arbiter.url, { ...contest, worker });
+    expect(response.status).toBe(200);
+    expect(verdictFromJson((await response.json()).verdict)).toMatchObject({ attempt: 25, worker });
+    // The same attempt number on an exclusive task is still refused.
+    const exclusive = await sealedRequest(arbiter.sealingPublicKey, requester.publicKey, { maxAttempts: 1 }, "contract Exploit {}", "c2", 25);
+    expect((await post(arbiter.url, { ...exclusive, worker })).status).toBe(400);
+  });
+
   it("rejects bad input without echoing task content", async () => {
     expect((await post(arbiter.url, { taskId: "../../etc", attempt: 1 })).status).toBe(400);
     const notJson = await fetch(`${arbiter.url}/check`, { method: "POST", headers: { "content-type": "text/plain" }, body: "hi" });
@@ -179,6 +204,23 @@ describe("arbiter settlement (/attest)", () => {
     expect((await attest(no.url, { taskId: "t1", attempt: 1, agreementId: "1", lockTxHash })).status).toBe(404);
     await yes.close();
     await no.close();
+  });
+
+  it("records the winning wallet and releases only to an agreement that pays it", async () => {
+    const arbiter = await start(async () => stubResult("condition-true"), { chainRpcUrl: "http://127.0.0.1:9" });
+    const requester = await generateKeyPair();
+    const winner = "0x2222222222222222222222222222222222222222";
+    await post(arbiter.url, { ...(await sealedRequest(arbiter.sealingPublicKey, requester.publicKey)), worker: winner });
+    const record = arbiter.settlements.get("t1", 1)!;
+    expect(record.worker).toBe(winner);
+    const created = { id: 7n, payee: winner as `0x${string}`, termsHash: expectedTermsHash(record.commitment) };
+    expect(() => checkAgreementForRecord(created, record, "7")).not.toThrow();
+    expect(() => checkAgreementForRecord({ ...created, payee: "0x3333333333333333333333333333333333333333" }, record, "7")).toThrow(/does not pay the wallet that won/);
+    expect(() => checkAgreementForRecord(created, record, "8")).toThrow(SettlementError);
+    expect(() => checkAgreementForRecord({ ...created, termsHash: `0x${"00".repeat(32)}` }, record, "7")).toThrow(/terms/);
+    // A record without a worker (verdicts from before 0.2.0) keeps the old checks only.
+    expect(() => checkAgreementForRecord({ ...created, payee: "0x3333333333333333333333333333333333333333" }, { ...record, worker: undefined }, "7")).not.toThrow();
+    await arbiter.close();
   });
 
   it("rejects malformed settlement requests", async () => {

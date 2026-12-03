@@ -1,5 +1,6 @@
 // GET  /api/tasks?view=open|mine|work   lists public task metadata (open: new tasks show to token holders first)
-// POST /api/tasks                       creates and publishes a sealed task (requester)
+// POST /api/tasks                       creates and publishes a sealed task (requester). With
+//                                       kind "contest" and publicTerms: an open contest (starter wallet only)
 import { NextResponse } from "next/server";
 import { amountUnits } from "@enclaus/escrow";
 import { checkPostLimits } from "@/lib/limits";
@@ -7,6 +8,9 @@ import { ApiError, arbiterAttestation, checkBox, publicTask, readJson, requireWa
 import { addBox, applyEvent, createTask, tasksForWorker, tasksOf } from "@/lib/db";
 import { openTasksFor } from "@/lib/first-look";
 import { currentWallet } from "@/lib/session";
+import { contestTermsJson } from "@/lib/contest";
+import { starterWallet } from "@/lib/first-look";
+import { isAddressEqual } from "viem";
 import { database } from "@/lib/env";
 
 export const GET = route(async (request: Request) => {
@@ -33,6 +37,10 @@ interface CreateBody {
   /** Terms sealed in the browser: one box for the arbiter, one for the requester's own key. */
   terms: { arbiter: unknown; requester: unknown };
   requesterKey: string;
+  /** "contest" for an open contest; omitted for the usual exclusive task. */
+  kind?: string;
+  /** Contests only: the same terms in the clear, checked against the commitment. */
+  publicTerms?: unknown;
 }
 
 export const POST = route(async (request: Request) => {
@@ -46,6 +54,17 @@ export const POST = route(async (request: Request) => {
   const summary = String(body.summary ?? "").trim();
   if (summary.length < 3 || summary.length > 280 || /[<>]/.test(summary)) throw new ApiError(400, "summary must be 3 to 280 characters, no < or >");
   if (!/^[0-9a-f]{64}$/.test(body.requesterKey ?? "")) throw new ApiError(400, "requesterKey must be a 32-byte hex key");
+  const kind = body.kind ?? "exclusive";
+  if (kind !== "exclusive" && kind !== "contest") throw new ApiError(400, "kind must be exclusive or contest");
+  let publicTerms: string | undefined;
+  if (kind === "contest") {
+    // v1: the payout runs from the cron with the starter wallet's key, so only that wallet may post contests.
+    const starter = starterWallet();
+    if (!starter || !isAddressEqual(starter, requester)) throw new ApiError(403, "open contests can only be posted by the Enclaus starter wallet for now");
+    publicTerms = contestTermsJson(body.publicTerms, { id: body.id, commitment: body.commitment, bountyUsdg: String(body.bountyUsdg) });
+  } else if (body.publicTerms !== undefined) {
+    throw new ApiError(400, "publicTerms is only for contests; exclusive terms stay sealed");
+  }
 
   // Limits last, so a malformed request is not counted against the wallet.
   await checkPostLimits(database(), requester);
@@ -54,7 +73,7 @@ export const POST = route(async (request: Request) => {
   const requesterBox = await checkBox(body.terms?.requester, body.requesterKey, "terms for the requester");
 
   const db = database();
-  await createTask(db, { id: body.id, requester, bountyUsdg: String(body.bountyUsdg), maxAttempts: body.maxAttempts, commitment: body.commitment, publicSummary: summary, deadlineHours: body.deadlineHours });
+  await createTask(db, { id: body.id, requester, bountyUsdg: String(body.bountyUsdg), maxAttempts: body.maxAttempts, commitment: body.commitment, publicSummary: summary, deadlineHours: body.deadlineHours, kind, publicTerms });
   await addBox(db, { id: arbiterBox.id, task_id: body.id, kind: "terms", attempt: null, recipient: arbiterBox.box.to, body: JSON.stringify(arbiterBox.box) });
   await addBox(db, { id: requesterBox.id, task_id: body.id, kind: "terms", attempt: null, recipient: requesterBox.box.to, body: JSON.stringify(requesterBox.box) });
   const task = await applyEvent(db, body.id, "publish");

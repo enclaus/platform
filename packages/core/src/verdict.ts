@@ -2,7 +2,7 @@
 // The verdict is EIP-712 typed data so anyone (the web app, a worker, a contract later) can check
 // it was signed by the arbiter key named in the attestation, without trusting our server.
 
-import { type Address, type Hex, verifyTypedData } from "viem";
+import { type Address, type Hex, type TypedDataDefinition, verifyTypedData } from "viem";
 import { termsCommitment } from "./commitment.ts";
 import type { Condition } from "./conditions.ts";
 
@@ -25,7 +25,16 @@ export interface TaskTerms {
    * the commitment from what it opened, and only attest to an agreement that commits to these terms.
    */
   salt: Hex;
+  /**
+   * Open contest (docs/plan-open-contest.md): any wallet may submit, attempts are numbered across all
+   * wallets with no task-wide cap, and the payee is the verdict's worker. Bound by the commitment, so
+   * an exclusive task cannot be judged as a contest. Absent for exclusive tasks.
+   */
+  contest?: true;
 }
+
+/** Highest attempt number the arbiter accepts for a contest (attempts are counted across wallets). */
+export const MAX_CONTEST_ATTEMPT = 100_000;
 
 /** The commitment for a set of terms: termsCommitment(terms without the salt, salt). */
 export function commitmentOfTerms(terms: TaskTerms): Hex {
@@ -41,6 +50,7 @@ export function validateTerms(terms: TaskTerms, taskId: string): void {
   if (terms.taskId !== taskId) throw new TypeError("terms.taskId does not match the task");
   if (!TASK_ID.test(terms.taskId)) throw new TypeError("terms.taskId is not a valid id");
   if (!/^[0-9a-fA-F]{64}$/.test(terms.requesterKey ?? "")) throw new TypeError("terms.requesterKey must be a 32-byte hex key");
+  if (terms.contest !== undefined && terms.contest !== true) throw new TypeError("terms.contest must be true or absent");
   if (!Number.isInteger(terms.maxAttempts) || terms.maxAttempts < 1 || terms.maxAttempts > 10) throw new TypeError("terms.maxAttempts must be 1 to 10");
   if (!/^\d+(\.\d{1,6})?$/.test(terms.bountyUsdg ?? "")) throw new TypeError("terms.bountyUsdg must be a decimal amount");
   if (!/^0x[0-9a-f]{64}$/.test(terms.salt ?? "")) throw new TypeError("terms.salt must be 32 bytes of lowercase hex");
@@ -71,11 +81,18 @@ export interface Verdict {
   commitment: Hex;
   mode: ArbiterMode;
   issuedAt: bigint;
+  /**
+   * The wallet that submitted this attempt. Set by arbiters from version 0.2.0 on; the arbiter then
+   * releases only to an agreement whose payee is this wallet. Older verdicts have no worker and
+   * are signed with the original type (VERDICT_TYPES_V1).
+   */
+  worker?: Address;
 }
 
 export const VERDICT_DOMAIN = { name: "Enclaus Arbiter", version: "1", chainId: ARBITER_CHAIN_ID } as const;
 
-export const VERDICT_TYPES = {
+/** The original verdict type, without the worker. Kept so verdicts signed before arbiter 0.2.0 still verify. */
+export const VERDICT_TYPES_V1 = {
   Verdict: [
     { name: "taskId", type: "string" },
     { name: "attempt", type: "uint32" },
@@ -88,8 +105,19 @@ export const VERDICT_TYPES = {
   ],
 } as const;
 
-export function verdictTypedData(verdict: Verdict) {
-  return { domain: VERDICT_DOMAIN, types: VERDICT_TYPES, primaryType: "Verdict" as const, message: verdict };
+/** The verdict type with the worker (arbiter 0.2.0 and later). */
+export const VERDICT_TYPES = {
+  Verdict: [...VERDICT_TYPES_V1.Verdict, { name: "worker", type: "address" }],
+} as const;
+
+/** The typed data to sign or verify: the worker type when the verdict names a worker, else the original. */
+// Typed as the plain TypedDataDefinition: the two shapes differ, and viem cannot infer a union of them.
+export function verdictTypedData(verdict: Verdict): TypedDataDefinition {
+  if (verdict.worker === undefined) {
+    const { worker: _unused, ...message } = verdict;
+    return { domain: VERDICT_DOMAIN, types: VERDICT_TYPES_V1, primaryType: "Verdict", message } as TypedDataDefinition;
+  }
+  return { domain: VERDICT_DOMAIN, types: VERDICT_TYPES, primaryType: "Verdict", message: { ...verdict } } as TypedDataDefinition;
 }
 
 /** True if `signature` over `verdict` comes from `signer`. */

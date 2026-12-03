@@ -23,6 +23,12 @@ describe("validateTerms", () => {
     expect(() => validateTerms({ ...terms(), maxAttempts: 0 }, "0148")).toThrow(/maxAttempts/);
     expect(() => validateTerms({ ...terms(), salt: "0x12" }, "0148")).toThrow(/salt/);
     expect(() => validateTerms({ ...terms(), target: { kind: "fork", address: "0x12", blockNumber: "1" } } as TaskTerms, "0148")).toThrow(/address/);
+    expect(() => validateTerms({ ...terms(), contest: false } as unknown as TaskTerms, "0148")).toThrow(/contest/);
+  });
+
+  it("accepts contest terms, and the contest flag changes the commitment", () => {
+    expect(() => validateTerms({ ...terms(), contest: true }, "0148")).not.toThrow();
+    expect(commitmentOfTerms({ ...terms(), contest: true })).not.toBe(commitmentOfTerms(terms()));
   });
 });
 
@@ -51,6 +57,21 @@ describe("signed verdicts", () => {
 
   it("survives a JSON round trip", () => {
     expect(verdictFromJson(JSON.parse(JSON.stringify(verdictToJson(verdict))))).toEqual(verdict);
+  });
+
+  it("binds the worker when the verdict names one, and keeps old verdicts verifiable", async () => {
+    const arbiter = privateKeyToAccount(generatePrivateKey());
+    const worker = privateKeyToAccount(generatePrivateKey()).address;
+    const someoneElse = privateKeyToAccount(generatePrivateKey()).address;
+    const withWorker: Verdict = { ...verdict, worker };
+    const signature = await arbiter.signTypedData(verdictTypedData(withWorker));
+    expect(await verifyVerdict(withWorker, signature, arbiter.address)).toBe(true);
+    expect(await verifyVerdict({ ...withWorker, worker: someoneElse }, signature, arbiter.address)).toBe(false);
+    expect(await verifyVerdict(verdict, signature, arbiter.address)).toBe(false); // dropping the worker breaks it
+    const oldSignature = await arbiter.signTypedData(verdictTypedData(verdict));
+    expect(oldSignature).not.toBe(signature);
+    expect(await verifyVerdict(verdict, oldSignature, arbiter.address)).toBe(true);
+    expect(verdictFromJson(JSON.parse(JSON.stringify(verdictToJson(withWorker))))).toEqual(withWorker);
   });
 });
 

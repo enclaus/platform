@@ -2,7 +2,7 @@
 // compare-and-set UPDATE (WHERE state = the state we read), so two requests racing on the same task
 // cannot both win, and the database triggers refuse anything the lifecycle forbids.
 
-import { type TaskEvent, type TaskProgress, type TaskState, transition } from "@enclaus/core";
+import { type TaskEvent, type TaskKind, type TaskProgress, type TaskState, transition } from "@enclaus/core";
 
 /** The subset of Cloudflare's D1Database this module uses (also implemented by the test adapter). */
 export interface Db {
@@ -25,6 +25,8 @@ export class ConflictError extends Error {
 export interface TaskRow {
   id: string;
   requester: string;
+  /** "exclusive" (one approved worker) or "contest" (open to every wallet; see docs/plan-open-contest.md). */
+  kind: TaskKind;
   state: TaskState;
   bounty_usdg: string;
   max_attempts: number;
@@ -42,6 +44,10 @@ export interface TaskRow {
   winning_attempt: number | null;
   release_tx: string | null;
   refund_tx: string | null;
+  /** Contests: when the winning verdict landed (`worker` then holds the winner). */
+  won_at: number | null;
+  /** Contests only: the terms in the clear (JSON, checked against the commitment when posted). */
+  public_terms: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -72,6 +78,10 @@ export interface NewTask {
   commitment: string;
   publicSummary: string;
   deadlineHours: number;
+  /** Defaults to "exclusive". Contests are only posted by the starter wallet (checked in the API). */
+  kind?: TaskKind;
+  /** Contests only: the terms in the clear (JSON). */
+  publicTerms?: string;
 }
 
 export async function createTask(db: Db, task: NewTask): Promise<TaskRow> {
@@ -80,10 +90,10 @@ export async function createTask(db: Db, task: NewTask): Promise<TaskRow> {
   const now = nowSeconds();
   await db
     .prepare(
-      `INSERT INTO tasks (id, requester, bounty_usdg, max_attempts, commitment, public_summary, deadline_hours, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tasks (id, requester, kind, bounty_usdg, max_attempts, commitment, public_summary, deadline_hours, public_terms, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(id, task.requester, task.bountyUsdg, task.maxAttempts, task.commitment, task.publicSummary, task.deadlineHours, now, now)
+    .bind(id, task.requester, task.kind ?? "exclusive", task.bountyUsdg, task.maxAttempts, task.commitment, task.publicSummary, task.deadlineHours, task.publicTerms ?? null, now, now)
     .run();
   return (await getTask(db, id))!;
 }
@@ -97,7 +107,12 @@ export async function tasksOf(db: Db, requester: string): Promise<TaskRow[]> {
 }
 
 export async function openTasks(db: Db): Promise<TaskRow[]> {
-  return (await db.prepare("SELECT * FROM tasks WHERE state = 'open' ORDER BY created_at DESC LIMIT 100").all<TaskRow>()).results;
+  // Open contests come first, and stay listed while one submission is being checked.
+  return (
+    await db
+      .prepare("SELECT * FROM tasks WHERE state = 'open' OR (kind = 'contest' AND state = 'checking') ORDER BY kind = 'contest' DESC, created_at DESC LIMIT 100")
+      .all<TaskRow>()
+  ).results;
 }
 
 export async function tasksForWorker(db: Db, worker: string): Promise<TaskRow[]> {
@@ -115,8 +130,9 @@ export interface EventFields {
   winning_attempt?: number;
   release_tx?: string;
   refund_tx?: string;
+  won_at?: number;
 }
-const EVENT_COLUMNS = new Set(["agreement_id", "agreement_expires_at", "agreement_contract", "worker", "worker_key", "lock_tx", "winning_attempt", "release_tx", "refund_tx"]);
+const EVENT_COLUMNS = new Set(["won_at", "agreement_id", "agreement_expires_at", "agreement_contract", "worker", "worker_key", "lock_tx", "winning_attempt", "release_tx", "refund_tx"]);
 
 /**
  * Applies a lifecycle event. `extra` sets other columns in the same UPDATE (e.g. worker and
@@ -126,7 +142,7 @@ const EVENT_COLUMNS = new Set(["agreement_id", "agreement_expires_at", "agreemen
 export async function applyEvent(db: Db, id: string, event: TaskEvent, extra: EventFields = {}): Promise<TaskRow> {
   const current = await getTask(db, id);
   if (!current) throw new ConflictError("no such task");
-  const before: TaskProgress = { state: current.state, attemptsUsed: current.attempts_used, maxAttempts: current.max_attempts };
+  const before: TaskProgress = { state: current.state, attemptsUsed: current.attempts_used, maxAttempts: current.max_attempts, kind: current.kind };
   const after = transition(before, event); // throws on an illegal event
 
   const sets = ["state = ?", "attempts_used = ?", "updated_at = ?"];

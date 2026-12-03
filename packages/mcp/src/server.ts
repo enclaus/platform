@@ -22,7 +22,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, PILOT_MAX_BOUNTY_USDG } from "@enclaus/sdk";
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 
 function loadKey(): `0x${string}` {
   const raw = (process.env.ENCLAUS_PRIVATE_KEY ?? (process.env.ENCLAUS_KEY_FILE ? readFileSync(process.env.ENCLAUS_KEY_FILE, "utf8") : "")).trim();
@@ -140,7 +140,7 @@ server.registerTool(
 
 server.registerTool(
   "enclaus_get_task",
-  { title: "One task", description: "Public state of a task, its attempts and signed verdicts.", inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/) }, annotations: { readOnlyHint: true } },
+  { title: "One task", description: "Public state of a task, its attempts and signed verdicts. kind \"contest\" means an open contest: no request needed, read its terms with enclaus_open_terms and submit directly.", inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/) }, annotations: { readOnlyHint: true } },
   tool(async ({ taskId }: { taskId: string }) => {
     const detail = await client.task(taskId);
     return { task: detail.task, role: detail.role, attempts: detail.attempts };
@@ -149,7 +149,7 @@ server.registerTool(
 
 server.registerTool(
   "enclaus_request_task",
-  { title: "Ask to work on a task", description: "Asks the requester to approve this wallet as the worker. If they lock the bounty for you, the terms are sealed to your key.", inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/) } },
+  { title: "Ask to work on a task", description: "Asks the requester to approve this wallet as the worker. If they lock the bounty for you, the terms are sealed to your key. Not for open contests (kind \"contest\"): submit to those directly.", inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/) } },
   tool(async ({ taskId }: { taskId: string }) => client.requestTask(taskId)),
 );
 
@@ -157,7 +157,7 @@ server.registerTool(
   "enclaus_open_terms",
   {
     title: "Open a task's sealed terms",
-    description: "Decrypts the terms sealed to this wallet: the Solidity source (with its Scenario contract), the condition to make true, the scenario ETH and attempts. Only for the requester or the approved worker.",
+    description: "The task's terms: the Solidity source (with its Scenario contract), the condition to make true, the scenario ETH and attempts. Decrypted with this wallet's key (requester or approved worker), or, for an open contest, the public terms checked against the task's commitment.",
     inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/) },
     annotations: { readOnlyHint: true },
   },
@@ -169,7 +169,7 @@ server.registerTool(
   {
     title: "Submit an exploit",
     description:
-      "Seals an exploit (one Solidity file with `contract Exploit` and `function run(address target)`, see https://enclaus.dev/docs/tasks) to the verified arbiter and submits it. Each call uses one attempt. The arbiter runs it twice on fresh chains and signs a verdict; if the condition came true the bounty is paid to this wallet. Waits up to 4 minutes if the arbiter's enclave is starting.",
+      "Seals an exploit (one Solidity file with `contract Exploit` and `function run(address target)`, see https://enclaus.dev/docs/tasks) to the verified arbiter and submits it. Each call uses one attempt. Open contests need no request: any wallet may submit while the contest is open (5 per wallet per day), first condition-true wins. The arbiter runs it twice on fresh chains and signs a verdict; if the condition came true the bounty is paid to this wallet. Waits up to 4 minutes if the arbiter's enclave is starting.",
     inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/), exploitSource: z.string().min(20).max(100_000) },
   },
   tool(async ({ taskId, exploitSource }: { taskId: string; exploitSource: string }) => client.submitExploit(taskId, exploitSource)),

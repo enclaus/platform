@@ -13,7 +13,7 @@ export default async function WorkPage() {
   const rows = await openTasksFor(database(), await currentWallet());
   return (
     <>
-      <PageHead eyebrow="Worker" title="Open work" lead="Tasks waiting for a worker. You see the public line only; the code and the condition are sealed to you when the requester approves you." />
+      <PageHead eyebrow="Worker" title="Open work" lead="Tasks waiting for a worker. Open contests show their code to everyone and need no request. Other tasks show the public line only; the code is sealed to you when the requester approves you." />
       {rows.length === 0 ? (
         <StateBox eyebrow="No open work" title="Nothing waiting right now">
           <p>New tasks appear here as soon as a requester publishes one.</p>
@@ -23,17 +23,26 @@ export default async function WorkPage() {
           {rows.map(({ task, firstLookUntil }) => (
             <article className="card" key={task.id}>
               <div className="card__top">
-                <span className="tag">Exploit check</span>
+                <span className={task.kind === "contest" ? "tag tag--ours" : "tag"}>{task.kind === "contest" ? "Open contest" : "Exploit check"}</span>
                 {firstLookUntil ? <span className="status status--info">First look until {utcClock(firstLookUntil)}</span> : <span className="eyebrow">{usdg(task.bounty_usdg)}</span>}
               </div>
               <h3 className="display">{task.public_summary}</h3>
               <dl className="kv">
                 <div><dt>Bounty</dt><dd>{usdg(task.bounty_usdg)}</dd></div>
-                <div><dt>Attempts</dt><dd>{task.max_attempts}</dd></div>
-                <div><dt>Deadline after lock</dt><dd>{deadlineText(task.deadline_hours)}</dd></div>
+                {task.kind === "contest" ? (
+                  <>
+                    <div><dt>Who can enter</dt><dd>Any wallet</dd></div>
+                    <div><dt>Open for</dt><dd>{deadlineText(task.deadline_hours)}</dd></div>
+                  </>
+                ) : (
+                  <>
+                    <div><dt>Attempts</dt><dd>{task.max_attempts}</dd></div>
+                    <div><dt>Deadline after lock</dt><dd>{deadlineText(task.deadline_hours)}</dd></div>
+                  </>
+                )}
                 <div><dt>Chain</dt><dd>Robinhood Chain</dd></div>
               </dl>
-              <Link className="button button--blue chamfer" href={`/app/tasks/${task.id}`}>View and request</Link>
+              <Link className="button button--blue chamfer" href={`/app/tasks/${task.id}`}>{task.kind === "contest" ? "View and enter" : "View and request"}</Link>
             </article>
           ))}
         </div>

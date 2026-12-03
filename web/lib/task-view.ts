@@ -8,10 +8,18 @@ export const STATE_LABEL: Record<TaskState, { text: string; cls: string }> = {
   working: { text: "Working", cls: "status--wait" },
   checking: { text: "Checking", cls: "status--wait" },
   exhausted: { text: "Out of attempts", cls: "status--fail" },
+  won: { text: "Won, payment pending", cls: "status--wait" },
+  paying: { text: "Paying the winner", cls: "status--wait" },
   paid: { text: "Paid", cls: "status--pass" },
   refunded: { text: "Refunded", cls: "status--fail" },
   cancelled: { text: "Cancelled", cls: "status--fail" },
+  expired: { text: "Ended, no winner", cls: "status--fail" },
 };
+
+export const CONTEST_OPEN_LABEL = {
+  open: { text: "Open contest", cls: "status--info" },
+  checking: { text: "Checking an entry", cls: "status--wait" },
+} as const;
 
 export const usdg = (amount: string | number) => `${Number(amount).toFixed(2)} USDG`;
 export const shortAddress = (address: string | null) => (address ? `${address.slice(0, 6)}…${address.slice(-4)}` : "none yet");
@@ -19,12 +27,14 @@ export const shortAddress = (address: string | null) => (address ? `${address.sl
 /** The public task as the API returns it (web/lib/api.ts publicTask). */
 export interface PublicTask {
   id: string;
+  kind: "exclusive" | "contest";
   state: TaskState;
   requester: string;
   bountyUsdg: string;
   maxAttempts: number;
   attemptsUsed: number;
   summary: string;
+  commitment: string;
   chainId: number;
   deadlineHours: number;
   agreementId: string | null;
@@ -34,6 +44,7 @@ export interface PublicTask {
   lockTx: string | null;
   releaseTx: string | null;
   refundTx: string | null;
+  wonAt: number | null;
   createdAt: number;
   updatedAt: number;
 }

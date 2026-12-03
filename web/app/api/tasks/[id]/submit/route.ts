@@ -1,22 +1,32 @@
-// POST /api/tasks/:id/submit { exploit }   the locked worker submits an exploit sealed to the arbiter.
+// POST /api/tasks/:id/submit { exploit, attempt? }   the locked worker submits an exploit sealed to the arbiter.
 // The arbiter checks it first; only then does the attempt count, so an arbiter outage costs the
 // worker nothing. The signed verdict is verified against the arbiter's published signer before it
 // is stored, and the requester's copy of the details is stored sealed.
+//
+// Open contests: any signed-in wallet may submit while the contest is open. `attempt` is the number
+// the exploit was sealed to (task attemptsUsed + 1). One submission is checked at a time: the attempt
+// is reserved with a compare-and-set before the enclave runs, so two wallets can never both win; a
+// second wallet gets "busy" without using anything. The verdict names the submitting wallet, and only
+// that wallet can be paid (the arbiter checks the payee).
 import { NextResponse } from "next/server";
 import { type Verdict, verdictFromJson, verifyVerdict } from "@enclaus/core";
 import { ApiError, arbiterAttestation, arbiterFetch, requireArbiterAwake, checkBox, isWallet, publicTask, readJson, requireWallet, route } from "@/lib/api";
 import { addBox, applyEvent, boxesOf, getTask } from "@/lib/db";
 import { settleTask } from "@/lib/settle";
-import { checkSubmitLimits } from "@/lib/limits";
+import { checkContestSubmitLimits, checkSubmitLimits } from "@/lib/limits";
 import { database } from "@/lib/env";
+import { KESTREL } from "@/lib/contest";
+import { ConflictError, type Db, type TaskRow } from "@/lib/db";
+import type { Address } from "viem";
 
 export const POST = route(async (request: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   const worker = await requireWallet();
-  const body = await readJson<{ exploit?: unknown }>(request);
+  const body = await readJson<{ exploit?: unknown; attempt?: unknown }>(request);
   const db = database();
   const task = await getTask(db, id);
   if (!task) throw new ApiError(404, "no such task");
+  if (task.kind === "contest") return submitToContest(db, task, worker, body);
   if (!isWallet(task.worker, worker)) throw new ApiError(403, "only the locked worker can submit");
   if (task.state !== "working") throw new ApiError(409, "the task is not accepting a submission now");
   const attempt = task.attempts_used + 1;
@@ -68,3 +78,86 @@ export const POST = route(async (request: Request, { params }: { params: Promise
   const settled = await settleTask(db, id);
   return NextResponse.json({ task: publicTask(settled.task), pending: settled.pending, verdict: result.verdict, signature: result.signature, signer: arbiter.signer });
 });
+
+const CONTEST_CLOSED: Partial<Record<TaskRow["state"], string>> = {
+  checking: "another submission is being checked right now; try again in a minute (your attempt was not used)",
+  won: "this contest has a winner; payment is on its way",
+  paying: "this contest has a winner; payment is on its way",
+  paid: "this contest has been won and paid",
+  expired: "this contest ended without a winner",
+  cancelled: "this contest was cancelled",
+  draft: "this contest is not open yet",
+};
+
+async function submitToContest(db: Db, task: TaskRow, worker: Address, body: { exploit?: unknown; attempt?: unknown }) {
+  const id = task.id;
+  if (isWallet(task.requester, worker)) throw new ApiError(403, "you cannot enter your own contest");
+  if (worker.toLowerCase() === KESTREL) throw new ApiError(403, "Kestrel does not enter Enclaus contests");
+  if (task.state !== "open") throw new ApiError(409, CONTEST_CLOSED[task.state] ?? "this contest is not accepting submissions");
+  const attempt = task.attempts_used + 1;
+  if (body.attempt !== undefined && body.attempt !== attempt) {
+    throw new ApiError(409, `the next attempt number is now ${attempt}: seal your exploit to "exploit:${id}:${attempt}" and submit again (nothing was used)`);
+  }
+
+  await requireArbiterAwake();
+  await checkContestSubmitLimits(db, id, worker);
+  await checkSubmitLimits(db, worker);
+  const arbiter = await arbiterAttestation();
+  const exploit = await checkBox(body.exploit, arbiter.sealingPublicKey, "the exploit");
+  const [termsForArbiter] = await boxesOf(db, id, "terms", arbiter.sealingPublicKey);
+  if (!termsForArbiter) throw new ApiError(409, "the arbiter's key changed since this contest was sealed; it must be posted again");
+
+  // Reserve the attempt: open -> checking with attempts_used = attempt, compare-and-set on both.
+  // Whoever loses the race gets "busy" and has used nothing.
+  try {
+    await applyEvent(db, id, "submit");
+  } catch (error) {
+    if (error instanceof ConflictError) throw new ApiError(409, CONTEST_CLOSED.checking!);
+    throw error;
+  }
+  let recorded = false;
+  try {
+    const response = await arbiterFetch("/check", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ taskId: id, attempt, worker, terms: JSON.parse(termsForArbiter.body), exploit: exploit.box }),
+    });
+    if (!response) throw new ApiError(503, "the arbiter is not reachable; your submission was not counted");
+    const result = await response.json();
+    if (!response.ok) throw new ApiError(response.status === 400 ? 400 : 502, `the arbiter refused the submission: ${result.error ?? response.status}`);
+
+    const verdict: Verdict = verdictFromJson(result.verdict);
+    const genuine =
+      verdict.taskId === id &&
+      verdict.attempt === attempt &&
+      verdict.worker?.toLowerCase() === worker.toLowerCase() &&
+      (await verifyVerdict(verdict, result.signature, arbiter.signer));
+    if (!genuine) throw new ApiError(502, "the verdict signature does not match the arbiter; nothing was recorded");
+    if (verdict.commitment.toLowerCase() !== task.commitment.toLowerCase()) {
+      throw new ApiError(409, "the sealed terms do not match the contest's commitment; this contest cannot pay out");
+    }
+
+    await addBox(db, { id: exploit.id, task_id: id, kind: "exploit", attempt, recipient: exploit.box.to, body: JSON.stringify(exploit.box) });
+    const details = await checkBox(result.details, result.details?.to ?? "", "verdict details");
+    await addBox(db, { id: details.id, task_id: id, kind: "verdict-details", attempt, recipient: details.box.to, body: JSON.stringify(details.box) });
+    await db
+      .prepare("INSERT INTO attempts (task_id, attempt, worker, outcome, verdict_json, signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(id, attempt, worker, verdict.outcome, JSON.stringify(result.verdict), result.signature, Math.floor(Date.now() / 1000))
+      .run();
+    recorded = true;
+
+    // A miss (or an invalid exploit) puts the contest straight back on the market for everyone.
+    if (verdict.outcome !== "condition-true") {
+      const after = await applyEvent(db, id, "conditionFalse");
+      return NextResponse.json({ task: publicTask(after), verdict: result.verdict, signature: result.signature, signer: arbiter.signer });
+    }
+    // A win: the winner and attempt are fixed now. The cron locks the bounty for this wallet and the
+    // arbiter releases it (lib/contest-payout.ts); the task page shows the signed verdict meanwhile.
+    const won = await applyEvent(db, id, "win", { worker, winning_attempt: attempt, won_at: Math.floor(Date.now() / 1000) });
+    return NextResponse.json({ task: publicTask(won), pending: "you won: the bounty is being locked for your wallet and released, usually within 10 minutes", verdict: result.verdict, signature: result.signature, signer: arbiter.signer });
+  } finally {
+    // Anything that stopped before the attempt was recorded hands the contest back to everyone.
+    // The attempt number stays used (the exploit was sealed to it), which costs the worker nothing.
+    if (!recorded) await applyEvent(db, id, "conditionFalse").catch(() => undefined);
+  }
+}

@@ -1,8 +1,8 @@
 // Data layer tests on Node's built-in SQLite, running the real migration file, through a tiny
 // adapter that behaves like Cloudflare D1. No extra packages.
 
-import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { migratedDatabase } from "./migrated-db.ts";
+import type { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
 import { IllegalTransitionError } from "@enclaus/core";
 import { ConflictError, type Db, addBox, applyEvent, boxesOf, consumeNonce, createTask, getTask, newTaskId, openTasks, tasksForWorker, tasksOf } from "../lib/db.ts";
@@ -33,13 +33,11 @@ function d1(sqlite: DatabaseSync): Db {
 
 let db: Db;
 let sqlite: DatabaseSync;
-const migration = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
 const requester = "0x1111111111111111111111111111111111111111";
 const newTask = () => createTask(db, { id: newTaskId(), requester, bountyUsdg: "50", maxAttempts: 2, commitment: `0x${"ab".repeat(32)}`, publicSummary: "Exploit check, 1 contract", deadlineHours: 72 });
 
 beforeEach(() => {
-  sqlite = new DatabaseSync(":memory:");
-  sqlite.exec(migration);
+  sqlite = migratedDatabase();
   db = d1(sqlite);
 });
 
@@ -159,5 +157,38 @@ describe("boxes", () => {
     expect((await boxesOf(db, task.id, "terms")).map((b) => b.id)).toEqual(["h1", "h2"]);
     expect((await boxesOf(db, task.id, "terms", "requesterkey")).map((b) => b.id)).toEqual(["h2"]);
     await expect(addBox(db, { id: "h1", task_id: task.id, kind: "terms", attempt: null, recipient: "x", body: "{}" })).rejects.toThrow();
+  });
+});
+
+describe("open contests", () => {
+  const newContest = () =>
+    createTask(db, { id: newTaskId(), requester, kind: "contest", bountyUsdg: "2", maxAttempts: 1, commitment: `0x${"ab".repeat(32)}`, publicSummary: "Open contest", deadlineHours: 72 });
+
+  it("takes submissions past the task-wide cap, then records the winner and pays", async () => {
+    const task = await newContest();
+    expect(task.kind).toBe("contest");
+    await applyEvent(db, task.id, "publish");
+    for (let i = 0; i < 3; i++) {
+      await applyEvent(db, task.id, "submit");
+      await applyEvent(db, task.id, "conditionFalse");
+    }
+    await applyEvent(db, task.id, "submit");
+    const won = await applyEvent(db, task.id, "win", { worker: "0x2222222222222222222222222222222222222222", winning_attempt: 4, won_at: 1234 });
+    expect([won.state, won.attempts_used, won.worker, won.won_at]).toEqual(["won", 4, "0x2222222222222222222222222222222222222222", 1234]);
+    expect((await applyEvent(db, task.id, "lock", { agreement_id: "60", lock_tx: "0xlock" })).state).toBe("paying");
+    expect((await applyEvent(db, task.id, "conditionTrue", { release_tx: "0xrelease" })).state).toBe("paid");
+  });
+
+  it("expires with no winner, and an expired task is final", async () => {
+    const task = await newContest();
+    await applyEvent(db, task.id, "publish");
+    expect((await applyEvent(db, task.id, "deadlinePassed")).state).toBe("expired");
+    expect(() => sqlite.exec(`UPDATE tasks SET state = 'open' WHERE id = '${task.id}'`)).toThrow(/final/);
+  });
+
+  it("keeps the task-wide cap for exclusive tasks in the database itself", async () => {
+    const task = await newTask();
+    expect(() => sqlite.exec(`UPDATE tasks SET attempts_used = 3 WHERE id = '${task.id}'`)).toThrow(/CHECK/);
+    expect(() => sqlite.exec(`UPDATE tasks SET kind = 'other' WHERE id = '${task.id}'`)).toThrow(/CHECK/);
   });
 });

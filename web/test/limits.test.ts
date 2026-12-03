@@ -1,6 +1,6 @@
 // Pre-launch limits on a SQLite copy of the schema (same adapter as db.test.ts).
-import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { migratedDatabase } from "./migrated-db.ts";
+import type { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Db } from "../lib/db.ts";
 import { createTask, newTaskId } from "../lib/db.ts";
@@ -36,10 +36,7 @@ let db: Db;
 let sqlite: DatabaseSync;
 
 beforeEach(() => {
-  sqlite = new DatabaseSync(":memory:");
-  for (const name of ["0001_init.sql", "0002_refund_tx.sql", "0003_arbiter_state.sql", "0004_agreement_contract.sql", "0005_rate_events.sql"]) {
-    sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
-  }
+  sqlite = migratedDatabase();
   db = d1(sqlite);
 });
 

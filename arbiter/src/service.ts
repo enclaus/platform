@@ -3,17 +3,20 @@
 //   GET  /health        liveness
 //   GET  /attestation   public keys + mode. In TDX mode also the Intel TDX quote whose report data
 //                       binds these keys, dstack's event log and the deployed app-compose document.
-//   POST /check         { taskId, attempt, terms: SealedBox, exploit: SealedBox }
+//   POST /check         { taskId, attempt, worker?, terms: SealedBox, exploit: SealedBox }
 //                       -> { verdict, signature, signer, details: SealedBox (to the requester) }
+//                       `worker` (the submitting wallet) is signed into the verdict; /attest then only
+//                       releases to an agreement that pays that wallet. Contest terms require it.
 //
 // Only one check runs at a time (each one starts two local chains and a compiler).
 // Requests are size-capped, and error messages never echo task content.
 
 import { timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
-import type { Hex } from "viem";
+import { type Address, type Hex, getAddress, isAddress } from "viem";
 import {
   type ArbiterMode,
+  MAX_CONTEST_ATTEMPT,
   type SealedBox,
   SealError,
   TASK_ID,
@@ -34,7 +37,7 @@ import type { ArbiterKeys } from "./keys.ts";
 import { SettlementError, type SettlementStore, settle } from "./settle.ts";
 
 const MAX_BODY_BYTES = 1_000_000;
-export const ARBITER_VERSION = "0.1.0";
+export const ARBITER_VERSION = "0.2.0";
 
 export interface ServiceOptions {
   keys: ArbiterKeys;
@@ -90,11 +93,13 @@ export function createArbiterService(options: ServiceOptions): Server {
   });
 
   async function check(body: unknown) {
-    const request = body as { taskId?: unknown; attempt?: unknown; terms?: SealedBox; exploit?: SealedBox };
+    const request = body as { taskId?: unknown; attempt?: unknown; worker?: unknown; terms?: SealedBox; exploit?: SealedBox };
     const taskId = String(request.taskId ?? "");
     const attempt = Number(request.attempt);
     if (!TASK_ID.test(taskId)) throw new HttpError(400, "taskId is missing or invalid");
-    if (!Number.isInteger(attempt) || attempt < 1 || attempt > 10) throw new HttpError(400, "attempt must be 1 to 10");
+    if (!Number.isInteger(attempt) || attempt < 1 || attempt > MAX_CONTEST_ATTEMPT) throw new HttpError(400, "attempt is out of range");
+    if (request.worker !== undefined && (typeof request.worker !== "string" || !isAddress(request.worker))) throw new HttpError(400, "worker must be an address");
+    const worker: Address | undefined = request.worker === undefined ? undefined : getAddress(request.worker as string);
     if (!request.terms || !request.exploit) throw new HttpError(400, "terms and exploit boxes are required");
     for (const box of [request.terms, request.exploit]) {
       if (box.to?.toLowerCase() !== options.keys.sealingPublicKey) throw new HttpError(400, "a box is not sealed to this arbiter");
@@ -114,7 +119,12 @@ export function createArbiterService(options: ServiceOptions): Server {
     } catch (error) {
       throw new HttpError(400, `invalid terms: ${(error as Error).message}`);
     }
-    if (attempt > terms.maxAttempts) throw new HttpError(400, "no attempts left for this task");
+    if (terms.contest) {
+      // Contests number attempts across every wallet, with no task-wide cap; the winner is the payee.
+      if (!worker) throw new HttpError(400, "a contest check needs the submitting wallet (worker)");
+    } else if (attempt > terms.maxAttempts) {
+      throw new HttpError(400, "no attempts left for this task");
+    }
     if (terms.target.kind === "fork" && !options.rpcUrl) throw new HttpError(503, "this arbiter has no RPC for deployed contracts");
 
     const target: CheckInput["target"] =
@@ -132,11 +142,12 @@ export function createArbiterService(options: ServiceOptions): Server {
       commitment: commitmentOfTerms(terms),
       mode: options.mode,
       issuedAt: now(),
+      ...(worker ? { worker } : {}),
     };
     const signature = await options.keys.signer.signTypedData(verdictTypedData(verdict));
     // Remember true verdicts: /attest will only ever pay out for one of these.
     if (result.outcome === "condition-true" && options.settlements) {
-      await options.settlements.put({ taskId, attempt, commitment: verdict.commitment, verdictAt: new Date().toISOString() });
+      await options.settlements.put({ taskId, attempt, commitment: verdict.commitment, worker, verdictAt: new Date().toISOString() });
     }
     // The details (what happened in each run) go only to the requester.
     const details = await seal(

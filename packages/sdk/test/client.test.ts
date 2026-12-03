@@ -27,7 +27,7 @@ interface Fake {
   signer: ReturnType<typeof privateKeyToAccount>;
   quoteCheck: QuoteCheck;
   published: string;
-  tasks: Map<string, { task: Record<string, unknown>; boxes: SealedBox[]; commitment: Hex }>;
+  tasks: Map<string, { task: Record<string, unknown>; boxes: SealedBox[]; commitment: Hex; publicTerms?: Record<string, unknown> }>;
   tamperPayee: boolean;
 }
 let fake: Fake;
@@ -69,13 +69,14 @@ const fakeFetch: typeof fetch = async (input, init) => {
   }
   const body = init?.body ? JSON.parse(String(init.body)) : undefined;
   if (path === "/api/tasks" && init?.method === "POST") {
-    const task = { id: body.id, state: "requested", requester: "me", worker, bountyUsdg: body.bountyUsdg, maxAttempts: body.maxAttempts, attemptsUsed: 0, summary: body.summary, deadlineHours: body.deadlineHours };
-    fake.tasks.set(body.id, { task, boxes: [body.terms.arbiter, body.terms.requester], commitment: body.commitment });
+    const contest = body.kind === "contest";
+    const task = { id: body.id, kind: contest ? "contest" : "exclusive", state: contest ? "open" : "requested", requester: "me", worker: contest ? null : worker, bountyUsdg: body.bountyUsdg, maxAttempts: body.maxAttempts, attemptsUsed: 0, summary: body.summary, commitment: body.commitment, deadlineHours: body.deadlineHours };
+    fake.tasks.set(body.id, { task, boxes: [body.terms.arbiter, body.terms.requester], commitment: body.commitment, publicTerms: body.publicTerms });
     return json({ task });
   }
   const match = path.match(/^\/api\/tasks\/([0-9a-f]{16})(\/lock\/prepare)?$/);
   const stored = match ? fake.tasks.get(match[1]) : undefined;
-  if (stored && !match![2]) return json({ task: stored.task, role: "requester", boxes: { terms: stored.boxes }, attempts: [] });
+  if (stored && !match![2]) return json({ task: stored.task, role: "requester", boxes: { terms: stored.boxes }, attempts: [], publicTerms: stored.publicTerms ?? null });
   if (stored && match![2]) {
     const amount = BigInt(Math.round(Number(stored.task.bountyUsdg) * 1e6));
     const expiry = BigInt(Math.floor(Date.now() / 1000) + Number(stored.task.deadlineHours) * 3600);
@@ -129,6 +130,18 @@ describe("EnclausClient", () => {
     const opened = JSON.parse(await openText(toArbiter, fake.arbiterKey.privateKey, `task-terms:${task.id}`));
     expect(opened).toMatchObject({ taskId: task.id, bountyUsdg: "1", condition: { template: "role-taken" } });
     await expect(me.openTerms(task.id)).resolves.toMatchObject({ taskId: task.id });
+  });
+
+  it("posts an open contest with public terms that any wallet can read and check", async () => {
+    const task = await client().postTask({ source: "contract Scenario {}", condition: { template: "role-taken", getter: "owner()" }, bountyUsdg: "2", summary: "Contest", contest: true });
+    expect(task).toMatchObject({ kind: "contest", state: "open" });
+    const stored = fake.tasks.get(task.id)!;
+    const sealedForArbiter = JSON.parse(await openText(stored.boxes.find((box) => box.to === fake.arbiterKey.publicKey)!, fake.arbiterKey.privateKey, `task-terms:${task.id}`));
+    expect(stored.publicTerms).toEqual(sealedForArbiter);
+    const stranger = client();
+    await expect(stranger.openTerms(task.id)).resolves.toMatchObject({ taskId: task.id, contest: true });
+    stored.publicTerms = { ...stored.publicTerms, bountyUsdg: "1" };
+    await expect(stranger.openTerms(task.id)).rejects.toThrow(/do not match/);
   });
 
   it("refuses a bounty above the pilot cap before anything is sealed", async () => {

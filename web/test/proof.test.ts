@@ -7,6 +7,7 @@ import { type AttemptRow, buildProof, proofEligible } from "../lib/proof.ts";
 const task: TaskRow = {
   id: "4e37c1696f0a84a5",
   requester: "0x31980E39d8Eb56F2C6407d926D320e221d431880",
+  kind: "exclusive",
   state: "paid",
   bounty_usdg: "1",
   max_attempts: 1,
@@ -24,6 +25,8 @@ const task: TaskRow = {
   winning_attempt: 1,
   release_tx: "0x1b9da5ddfd05a5eb29fa4efcc3b92c63b4a03b8ad3871fe1d31575c2a3e868e8",
   refund_tx: null,
+  won_at: null,
+  public_terms: null,
   created_at: 1796135353,
   updated_at: 1796135454,
 };
