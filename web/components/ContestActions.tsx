@@ -8,7 +8,7 @@ import type { Address } from "viem";
 import { sealTo } from "@enclaus/core";
 import { ApiCallError, callApi } from "@/lib/client/api";
 import { errorText } from "@/lib/client/wallet";
-import { type PublicTask, shortAddress, usdg } from "@/lib/task-view";
+import { HOLD_HOURS, type PublicTask, shortAddress, usdg } from "@/lib/task-view";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -88,7 +88,7 @@ export function ContestActions({ task, isRequester, wallet, buyUrl }: { task: Pu
   } else if (open) {
     actions = (
       <>
-        {task.holderMin ? <p className="hint">Holders only: the wallet you sign in with must hold at least {task.holderMin} tokens when you submit. Everyone can read the code on this page.{buyUrl ? <>{" "}<a className="tx-link" href={buyUrl} target="_blank" rel="noopener noreferrer">Get the token</a>.</> : null}</p> : null}
+        {task.holderMin ? <p className="hint">Holders only: the wallet you sign in with must have held at least {task.holderMin} tokens for the last {HOLD_HOURS} hours when you submit. Everyone can read the code on this page.{buyUrl ? <>{" "}<a className="tx-link" href={buyUrl} target="_blank" rel="noopener noreferrer">Get the token</a>.</> : null}</p> : null}
         <p className="hint">Read the contract and condition on this page, then submit an Exploit contract. It is sealed to the arbiter in your browser; nobody else sees it. Up to 5 entries a day per wallet.</p>
         <div className="field">
           <label htmlFor="exploit">Exploit.sol</label>

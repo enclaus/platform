@@ -3,13 +3,14 @@
 // verify the verdict signature against the published signer, and open the sealed details.
 //
 //   node scripts/arbiter-e2e.ts http://127.0.0.1:8080
+//   Seals as format v2 (X-Wing) when the arbiter publishes a v2 key; SEAL_FORMAT=v1 forces the old format.
 //
 // Exits non-zero if any fixture gets the wrong verdict or a bad signature.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Condition, type TaskTerms, generateKeyPair, openText, randomSalt, seal, verdictFromJson, verifyVerdict } from "../packages/core/src/index.ts";
+import { type Condition, type TaskTerms, generateKeyPair, generateXWingKeyPair, openAnyText, randomSalt, sealTo, verdictFromJson, verifyVerdict } from "../packages/core/src/index.ts";
 
 const base = process.argv[2] ?? "http://127.0.0.1:8080";
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../fixtures");
@@ -18,7 +19,11 @@ const read = (name: string, file: string) => readFileSync(path.join(FIXTURES, na
 
 const attestation = await (await fetch(`${base}/attestation`)).json();
 console.log(`arbiter ${attestation.version} mode=${attestation.mode} signer=${attestation.signer}`);
-const requester = await generateKeyPair();
+const v2 = Boolean(attestation.sealingPublicKeyV2) && process.env.SEAL_FORMAT !== "v1";
+const requester = { v1: await generateKeyPair(), v2: await generateXWingKeyPair() };
+const arbiterKey: string = v2 ? attestation.sealingPublicKeyV2 : attestation.sealingPublicKey;
+const requesterKey = v2 ? requester.v2.publicKey : requester.v1.publicKey;
+console.log(`sealing format ${v2 ? "v2 (X-Wing)" : "v1 (X25519)"}`);
 
 let failures = 0;
 let n = 0;
@@ -34,7 +39,7 @@ for (const name of CASES) {
       condition,
       bountyUsdg: "50",
       maxAttempts: 3,
-      requesterKey: requester.publicKey,
+      requesterKey,
       salt: randomSalt(),
     };
     const started = Date.now();
@@ -45,14 +50,14 @@ for (const name of CASES) {
       body: JSON.stringify({
         taskId,
         attempt: 1,
-        terms: await seal(JSON.stringify(terms), attestation.sealingPublicKey, `task-terms:${taskId}`),
-        exploit: await seal(read(name, "Exploit.sol"), attestation.sealingPublicKey, `exploit:${taskId}:1`),
+        terms: await sealTo(JSON.stringify(terms), arbiterKey, `task-terms:${taskId}`),
+        exploit: await sealTo(read(name, "Exploit.sol"), arbiterKey, `exploit:${taskId}:1`),
       }),
     });
     const body = await response.json();
     const expected = variant === "Vulnerable" ? "condition-true" : "condition-false";
     const signed = response.ok && (await verifyVerdict(verdictFromJson(body.verdict), body.signature, attestation.signer));
-    const details = response.ok ? JSON.parse(await openText(body.details, requester.privateKey, `verdict:${taskId}:1`)) : undefined;
+    const details = response.ok ? JSON.parse(await openAnyText(body.details, requester, `verdict:${taskId}:1`)) : undefined;
     const ok = response.ok && body.verdict.outcome === expected && signed && body.verdict.mode === attestation.mode && details?.runs?.length === 2;
     if (!ok) failures++;
     console.log(

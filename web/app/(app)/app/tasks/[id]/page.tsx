@@ -15,7 +15,7 @@ import { firstLookEnds, firstLookRules, firstLookViewer, heldBackFrom, utcClock 
 import { proofEligible } from "@/lib/proof";
 import { currentWallet } from "@/lib/session";
 import { tokenBuyUrl } from "@/lib/token";
-import { EXPLORER, deadlineText, shortAddress, usdg } from "@/lib/task-view";
+import { EXPLORER, HOLD_HOURS, deadlineText, shortAddress, usdg } from "@/lib/task-view";
 
 export const metadata: Metadata = { title: "Task" };
 export const dynamic = "force-dynamic";
@@ -116,7 +116,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
         eyebrow={`Task ${task.id}`}
         title={task.public_summary}
         lead={contest
-          ? `Open contest · Robinhood Chain · ${usdg(task.bounty_usdg)} · open until ${when(task.created_at + task.deadline_hours * 3600)} UTC${task.holder_min ? ` · holders only (at least ${task.holder_min} tokens)` : ""}`
+          ? `Open contest · Robinhood Chain · ${usdg(task.bounty_usdg)} · open until ${when(task.created_at + task.deadline_hours * 3600)} UTC${task.holder_min ? ` · holders only (at least ${task.holder_min} tokens held for ${HOLD_HOURS} hours)` : ""}`
           : `Exploit check · Robinhood Chain · ${usdg(task.bounty_usdg)} · deadline ${deadlineText(task.deadline_hours)} after lock`}
         right={<StatusBadge state={task.state} kind={task.kind} />}
       />

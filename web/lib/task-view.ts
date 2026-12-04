@@ -51,6 +51,9 @@ export interface PublicTask {
   updatedAt: number;
 }
 
+/** Hours a wallet must have held the holder minimum before it may submit to a holder contest (lib/contest-gate.ts). */
+export const HOLD_HOURS = 2;
+
 export function deadlineText(hours: number): string {
   return hours % 24 === 0 ? `${hours / 24} days` : `${hours} hours`;
 }

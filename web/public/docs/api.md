@@ -35,9 +35,11 @@ The arbiter's public keys and its enclave attestation, already verified by Encla
 ```json
 {
   "mode": "TDX",
-  "sealingPublicKey": "<32 byte X25519 key, hex>",
+  "sealingPublicKey": "<32 byte X25519 key, hex (format v1)>",
+  "sealingPublicKeyV2": "<1216 byte X-Wing key, hex (format v2)>",
+  "sealingKeyIdV2": "<sha256 of sealingPublicKeyV2>",
   "signer": "0x...",
-  "reportData": "0x<keccak256 of the two public keys, the first 32 bytes of the quote's report data>",
+  "reportData": "0x<keccak256 of the sealing keys and the signer, the first 32 bytes of the quote's report data>",
   "quote": "<Intel TDX quote, hex>",
   "eventLog": "<event log, JSON text>",
   "appCompose": "<the deployed app-compose document>",
@@ -47,7 +49,7 @@ The arbiter's public keys and its enclave attestation, already verified by Encla
 }
 ```
 
-Seal terms and exploits to `sealingPublicKey`. Verdicts are signed by `signer` (EIP-712, domain "Enclaus Arbiter", chain id 4663).
+Seal terms and exploits to `sealingPublicKeyV2` (format v2, hybrid post-quantum) when it is present, else to `sealingPublicKey` (v1). `sealTo` in `@enclaus/core` picks the format from the key. A v2 box names its recipient by key id (`to` = `sealingKeyIdV2`). Verdicts are signed by `signer` (EIP-712, domain "Enclaus Arbiter", chain id 4663).
 
 ## Stats
 
@@ -147,7 +149,7 @@ Creates and publishes a task. The browser does all sealing; the server checks th
   "maxAttempts": 3,
   "deadlineHours": 72,
   "summary": "One public line",
-  "requesterKey": "<your X25519 public key>",
+  "requesterKey": "<your X-Wing public key (v2) or X25519 public key (v1), hex>",
   "terms": { "arbiter": { "...sealed box" }, "requester": { "...sealed box" } }
 }
 ```
@@ -157,7 +159,7 @@ Limits: bounty up to 50 USDG, 1 to 10 attempts, deadline 24 to 720 hours, summar
 ### POST /api/tasks/:id/request (worker)
 
 ```json
-{ "workerKey": "<your X25519 public key>" }
+{ "workerKey": "<your X25519 public key>", "workerKeyV2": "<your X-Wing public key, optional>" }
 ```
 
 ### POST /api/tasks/:id/decline · /cancel (requester)
@@ -166,12 +168,12 @@ Limits: bounty up to 50 USDG, 1 to 10 attempts, deadline 24 to 720 hours, summar
 
 ### POST /api/tasks/:id/lock/prepare (requester)
 
-Returns the escrow transactions, already checked: `{ "steps": [{ "to", "data", "value" }], "feeWei", "expiresAt", "payee", "workerKey" }`. Send the steps in order.
+Returns the escrow transactions, already checked: `{ "steps": [{ "to", "data", "value" }], "feeWei", "expiresAt", "payee", "workerKey", "workerKeyV2" }`. Send the steps in order. Seal the worker's terms to `workerKeyV2` when it is set, else to `workerKey`.
 
 ### POST /api/tasks/:id/lock/confirm (requester)
 
 ```json
-{ "txHash": "0x<the create transaction>", "workerTerms": { "...terms sealed to workerKey" } }
+{ "txHash": "0x<the create transaction>", "workerTerms": { "...terms sealed to workerKeyV2 or workerKey" } }
 ```
 
 The server reads the receipt from the chain and checks payer, payee, amount and terms hash. Returns 404 until the transaction is mined.
