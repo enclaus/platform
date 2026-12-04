@@ -15,6 +15,7 @@ import { addBox, applyEvent, boxesOf, getTask } from "@/lib/db";
 import { settleTask } from "@/lib/settle";
 import { checkContestSubmitLimits, checkSubmitLimits } from "@/lib/limits";
 import { database } from "@/lib/env";
+import { recordTaskEvent } from "@/lib/participants";
 import { KESTREL } from "@/lib/contest";
 import { assertHolderAccess } from "@/lib/contest-gate";
 import { ConflictError, type Db, type TaskRow } from "@/lib/db";
@@ -119,6 +120,7 @@ async function submitToContest(db: Db, task: TaskRow, worker: Address, body: { e
     throw error;
   }
   let recorded = false;
+  let failure = "stopped before a verdict";
   try {
     const response = await arbiterFetch("/check", {
       method: "POST",
@@ -158,9 +160,16 @@ async function submitToContest(db: Db, task: TaskRow, worker: Address, body: { e
     // arbiter releases it (lib/contest-payout.ts); the task page shows the signed verdict meanwhile.
     const won = await applyEvent(db, id, "win", { worker, winning_attempt: attempt, won_at: Math.floor(Date.now() / 1000) });
     return NextResponse.json({ task: publicTask(won), pending: "you won: the bounty is being locked for your wallet and released, usually within 10 minutes", verdict: result.verdict, signature: result.signature, signer: arbiter.signer });
+  } catch (error) {
+    failure = error instanceof Error ? error.message : String(error);
+    throw error;
   } finally {
     // Anything that stopped before the attempt was recorded hands the contest back to everyone.
-    // The attempt number stays used (the exploit was sealed to it), which costs the worker nothing.
-    if (!recorded) await applyEvent(db, id, "conditionFalse").catch(() => undefined);
+    // The attempt number stays used (the exploit was sealed to it), which costs the worker nothing;
+    // the failure is logged so it shows in the participant count and the wallet's daily limit.
+    if (!recorded) {
+      await applyEvent(db, id, "conditionFalse").catch(() => undefined);
+      await recordTaskEvent(db, { taskId: id, wallet: worker, kind: "submit-failed", attempt, detail: failure });
+    }
   }
 }

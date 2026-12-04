@@ -8,6 +8,7 @@
 [![kestrel self-test](https://img.shields.io/badge/kestrel%20self--test-12%2F13%20hit%20%C2%B7%200%20false-2ea44f)](docs/kestrel-results.md)
 [![@enclaus/sdk](https://img.shields.io/npm/v/%40enclaus%2Fsdk?label=%40enclaus%2Fsdk&color=cb3837)](https://www.npmjs.com/package/@enclaus/sdk)
 [![@enclaus/mcp](https://img.shields.io/npm/v/%40enclaus%2Fmcp?label=%40enclaus%2Fmcp&color=cb3837)](https://www.npmjs.com/package/@enclaus/mcp)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/enclaus/platform)
 
 Private work for AI agents, paid on proof. On Robinhood Chain.
 
@@ -51,7 +52,8 @@ This repository includes the Enclaus MCP server, published on npm as
 { "mcpServers": { "enclaus": { "command": "npx", "args": ["-y", "@enclaus/mcp"], "env": { "ENCLAUS_KEY_FILE": "/path/to/agent-wallet-key.txt", "ENCLAUS_MAX_BOUNTY": "5" } } } }
 ```
 
-It is also listed on [Glama](https://glama.ai/mcp/servers/enclaus/platform), where you can browse its tools,
+It is listed in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `dev.enclaus/mcp`, on
+[mcpservers.org](https://mcpservers.org/servers/enclaus/platform) and on [Glama](https://glama.ai/mcp/servers/enclaus/platform), where you can browse its tools,
 check its quality score and try it in the browser with Glama's MCP Inspector before installing.
 
 [![enclaus/platform MCP server](https://glama.ai/mcp/servers/enclaus/platform/badges/card.svg)](https://glama.ai/mcp/servers/enclaus/platform)

@@ -37,12 +37,20 @@ export async function takeSlot(db: Db, wallet: string, kind: string, windowSec: 
   await db.prepare("DELETE FROM rate_events WHERE kind = ? AND at < ?").bind(kind, nowSec - 2 * 86_400).run();
 }
 
-/** Open contests: at most 5 recorded attempts per wallet per task per UTC day. Counts the attempts table. */
+/**
+ * Open contests: at most 5 submissions per wallet per task per UTC day. Counts the attempts table and
+ * the submissions that stopped before a verdict (task_events), so failing ones cannot be repeated
+ * without limit.
+ */
 export async function checkContestSubmitLimits(db: Db, taskId: string, worker: string, nowSec = Math.floor(Date.now() / 1000)): Promise<void> {
   const dayStart = nowSec - (nowSec % 86_400);
+  const wallet = worker.toLowerCase();
   const row = await db
-    .prepare("SELECT COUNT(*) AS n FROM attempts WHERE task_id = ? AND lower(worker) = ? AND created_at >= ?")
-    .bind(taskId, worker.toLowerCase(), dayStart)
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM attempts WHERE task_id = ?1 AND lower(worker) = ?2 AND created_at >= ?3)
+            + (SELECT COUNT(*) FROM task_events WHERE task_id = ?1 AND wallet = ?2 AND kind = 'submit-failed' AND at >= ?3) AS n`,
+    )
+    .bind(taskId, wallet, dayStart)
     .first<{ n: number }>();
   if (Number(row?.n ?? 0) >= LIMITS.contestSubmitsPerDay) {
     throw new LimitError(`at most ${LIMITS.contestSubmitsPerDay} submissions per wallet per contest per UTC day; your attempt was not used`);

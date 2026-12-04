@@ -12,6 +12,7 @@ import { isWallet, publicTask } from "@/lib/api";
 import { type TaskRow, getTask } from "@/lib/db";
 import { database } from "@/lib/env";
 import { firstLookEnds, firstLookRules, firstLookViewer, heldBackFrom, utcClock } from "@/lib/first-look";
+import { participationOf, participationText, withLegacy } from "@/lib/participants";
 import { proofEligible } from "@/lib/proof";
 import { currentWallet } from "@/lib/session";
 import { tokenBuyUrl } from "@/lib/token";
@@ -97,6 +98,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   const role = wallet && isWallet(task.requester, wallet) ? "requester" : wallet && isWallet(task.worker, wallet) ? "worker" : "viewer";
   const attempts = (await db.prepare("SELECT attempt, worker, outcome, created_at FROM attempts WHERE task_id = ? ORDER BY attempt").bind(id).all<AttemptRow>()).results;
   const contest = task.kind === "contest";
+  const participation = withLegacy(task, await participationOf(db, id));
   const steps = contest ? contestLifecycle(task, attempts) : lifecycle(task, attempts);
   const publicTerms = contest && task.public_terms ? (JSON.parse(task.public_terms) as TaskTerms) : null;
   const held = contest && ["open", "checking", "won"].includes(task.state) ? await contestBountyHeld(task.requester) : null;
@@ -147,6 +149,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
             </section>
           ) : null}
           <div className="section-title"><h2>{contest ? "Entries" : "Attempts"}</h2><span>{contest ? `${attempts.length} so far` : `${task.attempts_used} of ${task.max_attempts}`}</span></div>
+          <p className="hint">Taking part: {participationText(task.kind, participation)}.</p>
           {attempts.length ? (
             <div className="attempts">
               {attempts.map((a) => (

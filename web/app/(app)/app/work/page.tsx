@@ -16,7 +16,7 @@ export default async function WorkPage() {
       <PageHead eyebrow="Worker" title="Open work" lead="Tasks waiting for a worker. Open contests show their code to everyone and need no request. Other tasks show the public line only; the code is sealed to you when the requester approves you." />
       {rows.length === 0 ? (
         <StateBox eyebrow="No open work" title="Nothing waiting right now">
-          <p>New tasks appear here as soon as a requester publishes one.</p>
+          <p>New tasks appear here as soon as a requester publishes one. Earlier tasks and their payouts are in <Link href="/app/finished">Finished tasks</Link>.</p>
         </StateBox>
       ) : (
         <div className="cards">

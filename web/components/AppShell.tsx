@@ -13,6 +13,7 @@ const NAV: NavItem[] = [
   { href: "/app/tasks", label: "My tasks", tab: "Tasks" },
   { group: "Worker" },
   { href: "/app/work", label: "Open work", tab: "Work" },
+  { href: "/app/finished", label: "Finished tasks" },
   { group: "Trust" },
   { href: "/app/workers", label: "Workers" },
   { href: "/app/reputation", label: "Reputation" },

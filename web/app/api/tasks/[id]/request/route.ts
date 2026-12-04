@@ -5,6 +5,7 @@ import { sealingKeyVersion } from "@enclaus/core";
 import { ApiError, isSealingKey, isWallet, publicTask, readJson, requireWallet, route } from "@/lib/api";
 import { applyEvent, getTask } from "@/lib/db";
 import { database } from "@/lib/env";
+import { recordTaskEvent } from "@/lib/participants";
 import { firstLookEnds, firstLookRules, firstLookViewer, heldBackFrom, utcClock } from "@/lib/first-look";
 
 export const POST = route(async (request: Request, { params }: { params: Promise<{ id: string }> }) => {
@@ -23,5 +24,7 @@ export const POST = route(async (request: Request, { params }: { params: Promise
     throw new ApiError(403, `this task is open to token holders first; every wallet can ask for it from ${utcClock(firstLookEnds(task, rules)!)}`);
   }
   await checkRequestLimits(db, worker);
-  return NextResponse.json({ task: publicTask(await applyEvent(db, id, "request", { worker, worker_key: workerKey, ...(workerKeyV2 ? { worker_key_v2: workerKeyV2 } : {}) })) });
+  const requested = await applyEvent(db, id, "request", { worker, worker_key: workerKey, ...(workerKeyV2 ? { worker_key_v2: workerKeyV2 } : {}) });
+  await recordTaskEvent(db, { taskId: id, wallet: worker, kind: "request" });
+  return NextResponse.json({ task: publicTask(requested) });
 });
