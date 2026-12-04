@@ -40,6 +40,8 @@ export interface TaskRow {
   agreement_contract: string | null;
   worker: string | null;
   worker_key: string | null;
+  /** The worker's format v2 (X-Wing) sealing key, when they gave one (migration 0010). */
+  worker_key_v2: string | null;
   lock_tx: string | null;
   winning_attempt: number | null;
   release_tx: string | null;
@@ -48,6 +50,8 @@ export interface TaskRow {
   won_at: number | null;
   /** Contests only: the terms in the clear (JSON, checked against the commitment when posted). */
   public_terms: string | null;
+  /** Contests only: whole tokens a wallet must hold to submit (a decimal string), or null for every wallet. */
+  holder_min: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -82,6 +86,8 @@ export interface NewTask {
   kind?: TaskKind;
   /** Contests only: the terms in the clear (JSON). */
   publicTerms?: string;
+  /** Contests only: whole tokens a wallet must hold to submit (validated by parseHolderMin). */
+  holderMin?: string;
 }
 
 export async function createTask(db: Db, task: NewTask): Promise<TaskRow> {
@@ -90,10 +96,10 @@ export async function createTask(db: Db, task: NewTask): Promise<TaskRow> {
   const now = nowSeconds();
   await db
     .prepare(
-      `INSERT INTO tasks (id, requester, kind, bounty_usdg, max_attempts, commitment, public_summary, deadline_hours, public_terms, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tasks (id, requester, kind, bounty_usdg, max_attempts, commitment, public_summary, deadline_hours, public_terms, holder_min, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(id, task.requester, task.kind ?? "exclusive", task.bountyUsdg, task.maxAttempts, task.commitment, task.publicSummary, task.deadlineHours, task.publicTerms ?? null, now, now)
+    .bind(id, task.requester, task.kind ?? "exclusive", task.bountyUsdg, task.maxAttempts, task.commitment, task.publicSummary, task.deadlineHours, task.publicTerms ?? null, task.holderMin ?? null, now, now)
     .run();
   return (await getTask(db, id))!;
 }
@@ -126,13 +132,14 @@ export interface EventFields {
   agreement_contract?: string;
   worker?: string;
   worker_key?: string;
+  worker_key_v2?: string;
   lock_tx?: string;
   winning_attempt?: number;
   release_tx?: string;
   refund_tx?: string;
   won_at?: number;
 }
-const EVENT_COLUMNS = new Set(["won_at", "agreement_id", "agreement_expires_at", "agreement_contract", "worker", "worker_key", "lock_tx", "winning_attempt", "release_tx", "refund_tx"]);
+const EVENT_COLUMNS = new Set(["won_at", "agreement_id", "agreement_expires_at", "agreement_contract", "worker", "worker_key", "worker_key_v2", "lock_tx", "winning_attempt", "release_tx", "refund_tx"]);
 
 /**
  * Applies a lifecycle event. `extra` sets other columns in the same UPDATE (e.g. worker and
@@ -153,7 +160,7 @@ export async function applyEvent(db: Db, id: string, event: TaskEvent, extra: Ev
     sets.push(`${column} = ?`);
     values.push(value);
   }
-  if (event === "decline") sets.push("worker = NULL", "worker_key = NULL"); // the request is gone; the task is back on the market
+  if (event === "decline") sets.push("worker = NULL", "worker_key = NULL", "worker_key_v2 = NULL"); // the request is gone; the task is back on the market
   const result = await db
     .prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ? AND state = ? AND attempts_used = ?`)
     .bind(...values, id, current.state, current.attempts_used)

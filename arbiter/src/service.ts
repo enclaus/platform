@@ -17,16 +17,16 @@ import { type Address, type Hex, getAddress, isAddress } from "viem";
 import {
   type ArbiterMode,
   MAX_CONTEST_ATTEMPT,
-  type SealedBox,
+  type AnySealedBox,
   SealError,
   TASK_ID,
   type TaskTerms,
   type Verdict,
-  boxHash,
+  boxHashAny,
   commitmentOfTerms,
-  openText,
+  openAnyText,
   reportDataOf,
-  seal,
+  sealTo,
   validateTerms,
   verdictToJson,
   verdictTypedData,
@@ -37,7 +37,7 @@ import type { ArbiterKeys } from "./keys.ts";
 import { SettlementError, type SettlementStore, settle } from "./settle.ts";
 
 const MAX_BODY_BYTES = 1_000_000;
-export const ARBITER_VERSION = "0.2.0";
+export const ARBITER_VERSION = "0.3.0";
 
 export interface ServiceOptions {
   keys: ArbiterKeys;
@@ -81,9 +81,12 @@ export function createArbiterService(options: ServiceOptions): Server {
     mode: options.mode,
     version: ARBITER_VERSION,
     sealingPublicKey: options.keys.sealingPublicKey,
+    // Format v2 (X-Wing, hybrid post-quantum) sealing key; new boxes are sealed to this one.
+    sealingPublicKeyV2: options.keys.sealingV2.publicKey,
+    sealingKeyIdV2: options.keys.sealingV2.keyId,
     signer: options.keys.signer.address,
-    // What the TDX quote's report data commits to (first 32 of its 64 bytes): both public keys, so neither can be swapped.
-    reportData: reportDataOf(options.keys.sealingPublicKey, options.keys.signer.address),
+    // What the TDX quote's report data commits to (first 32 of its 64 bytes): all public keys, so none can be swapped.
+    reportData: reportDataOf(options.keys.sealingPublicKey, options.keys.signer.address, options.keys.sealingV2.publicKey),
     quote: options.quote?.quote ?? null,
     eventLog: options.quote?.eventLog ?? null,
     appCompose: options.quote?.appCompose ?? null,
@@ -93,7 +96,7 @@ export function createArbiterService(options: ServiceOptions): Server {
   });
 
   async function check(body: unknown) {
-    const request = body as { taskId?: unknown; attempt?: unknown; worker?: unknown; terms?: SealedBox; exploit?: SealedBox };
+    const request = body as { taskId?: unknown; attempt?: unknown; worker?: unknown; terms?: AnySealedBox; exploit?: AnySealedBox };
     const taskId = String(request.taskId ?? "");
     const attempt = Number(request.attempt);
     if (!TASK_ID.test(taskId)) throw new HttpError(400, "taskId is missing or invalid");
@@ -102,14 +105,17 @@ export function createArbiterService(options: ServiceOptions): Server {
     const worker: Address | undefined = request.worker === undefined ? undefined : getAddress(request.worker as string);
     if (!request.terms || !request.exploit) throw new HttpError(400, "terms and exploit boxes are required");
     for (const box of [request.terms, request.exploit]) {
-      if (box.to?.toLowerCase() !== options.keys.sealingPublicKey) throw new HttpError(400, "a box is not sealed to this arbiter");
+      const to = box.to?.toLowerCase();
+      const ours = box.v === 2 ? options.keys.sealingV2.keyId : options.keys.sealingPublicKey;
+      if (to !== ours) throw new HttpError(400, "a box is not sealed to this arbiter");
     }
 
     let terms: TaskTerms;
     let exploitSource: string;
     try {
-      terms = JSON.parse(await openText(request.terms, options.keys.sealingPrivateKey, `task-terms:${taskId}`));
-      exploitSource = await openText(request.exploit, options.keys.sealingPrivateKey, `exploit:${taskId}:${attempt}`);
+      const keys = { v1: options.keys.sealingPrivateKey, v2: options.keys.sealingV2 };
+      terms = JSON.parse(await openAnyText(request.terms, keys, `task-terms:${taskId}`));
+      exploitSource = await openAnyText(request.exploit, keys, `exploit:${taskId}:${attempt}`);
     } catch (error) {
       if (error instanceof SealError) throw new HttpError(400, "cannot open a box: wrong key, wrong task or attempt, or the box was changed");
       throw new HttpError(400, "terms are not valid JSON");
@@ -137,8 +143,8 @@ export function createArbiterService(options: ServiceOptions): Server {
       taskId,
       attempt,
       outcome: result.outcome,
-      termsHash: `0x${await boxHash(request.terms)}` as Hex,
-      exploitHash: `0x${await boxHash(request.exploit)}` as Hex,
+      termsHash: `0x${await boxHashAny(request.terms)}` as Hex,
+      exploitHash: `0x${await boxHashAny(request.exploit)}` as Hex,
       commitment: commitmentOfTerms(terms),
       mode: options.mode,
       issuedAt: now(),
@@ -149,8 +155,8 @@ export function createArbiterService(options: ServiceOptions): Server {
     if (result.outcome === "condition-true" && options.settlements) {
       await options.settlements.put({ taskId, attempt, commitment: verdict.commitment, worker, verdictAt: new Date().toISOString() });
     }
-    // The details (what happened in each run) go only to the requester.
-    const details = await seal(
+    // The details (what happened in each run) go only to the requester, in the format of their key.
+    const details = await sealTo(
       JSON.stringify({ message: result.message, durationMs: result.durationMs, runs: result.runs }, (_, value) => (typeof value === "bigint" ? value.toString() : value)),
       terms.requesterKey,
       `verdict:${taskId}:${attempt}`,

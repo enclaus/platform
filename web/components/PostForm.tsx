@@ -5,9 +5,9 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import type { Address } from "viem";
-import { type Condition, type TaskTerms, commitmentOfTerms, randomSalt, seal, validateTerms } from "@enclaus/core";
+import { type Condition, type TaskTerms, commitmentOfTerms, randomSalt, sealTo, validateTerms } from "@enclaus/core";
 import { callApi } from "@/lib/client/api";
-import { unlockKey } from "@/lib/client/keys";
+import { sealingPlan, unlockKey } from "@/lib/client/keys";
 import { errorText } from "@/lib/client/wallet";
 import { usdg } from "@/lib/task-view";
 import { Select } from "./Select";
@@ -17,6 +17,7 @@ interface Arbiter {
   mode: string;
   signer: string;
   sealingPublicKey: string;
+  sealingPublicKeyV2?: string | null;
 }
 
 const MAX_BOUNTY = 50;
@@ -79,7 +80,9 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
     }
     try {
       setBusy("Unlocking your sealing key in the wallet");
-      const key = await unlockKey(wallet);
+      const keys = await unlockKey(wallet);
+      // Format v2 (hybrid post-quantum) when the arbiter has an X-Wing key, else v1.
+      const plan = sealingPlan(arbiter, keys);
       const id = newTaskId();
       const terms: TaskTerms = {
         v: 1,
@@ -88,18 +91,18 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
         condition,
         bountyUsdg: bounty,
         maxAttempts,
-        requesterKey: key.publicKey,
+        requesterKey: plan.ownKey,
         salt: randomSalt(),
       };
       validateTerms(terms, id); // the same check the arbiter runs, so mistakes show here
       setBusy("Sealing in this browser");
       const text = JSON.stringify(terms);
       const sealed = {
-        arbiter: await seal(text, arbiter.sealingPublicKey, `task-terms:${id}`),
-        requester: await seal(text, key.publicKey, `task-terms:${id}`),
+        arbiter: await sealTo(text, plan.arbiterKey, `task-terms:${id}`),
+        requester: await sealTo(text, plan.ownKey, `task-terms:${id}`),
       };
       setBusy("Publishing");
-      await callApi("/api/tasks", { id, commitment: commitmentOfTerms(terms), bountyUsdg: bounty, maxAttempts, deadlineHours, summary: summary.trim(), terms: sealed, requesterKey: key.publicKey });
+      await callApi("/api/tasks", { id, commitment: commitmentOfTerms(terms), bountyUsdg: bounty, maxAttempts, deadlineHours, summary: summary.trim(), terms: sealed, requesterKey: plan.ownKey });
       router.push(`/app/tasks/${id}?just=posted`);
     } catch (caught) {
       setError(errorText(caught));

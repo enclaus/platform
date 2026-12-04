@@ -25,6 +25,7 @@
     "node": ">=20"
   },
   "dependencies": {
+    "@noble/post-quantum": "0.7.1",
     "@phala/dcap-qvl": "0.7.3",
     "viem": "2.58.8"
   },

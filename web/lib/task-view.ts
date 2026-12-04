@@ -45,6 +45,8 @@ export interface PublicTask {
   releaseTx: string | null;
   refundTx: string | null;
   wonAt: number | null;
+  /** Contests: whole tokens a wallet must hold to submit, or null when every wallet may. */
+  holderMin: string | null;
   createdAt: number;
   updatedAt: number;
 }

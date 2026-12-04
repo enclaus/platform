@@ -5,6 +5,7 @@
 import { type Address, type Hex, type TypedDataDefinition, verifyTypedData } from "viem";
 import { termsCommitment } from "./commitment.ts";
 import type { Condition } from "./conditions.ts";
+import { sealingKeyVersion } from "./sealing-v2.ts";
 
 export const ARBITER_CHAIN_ID = 4663; // Robinhood Chain
 
@@ -49,7 +50,7 @@ export function validateTerms(terms: TaskTerms, taskId: string): void {
   if (terms?.v !== 1) throw new TypeError("terms.v must be 1");
   if (terms.taskId !== taskId) throw new TypeError("terms.taskId does not match the task");
   if (!TASK_ID.test(terms.taskId)) throw new TypeError("terms.taskId is not a valid id");
-  if (!/^[0-9a-fA-F]{64}$/.test(terms.requesterKey ?? "")) throw new TypeError("terms.requesterKey must be a 32-byte hex key");
+  if (sealingKeyVersion(terms.requesterKey ?? "") === null) throw new TypeError("terms.requesterKey must be a sealing public key (32-byte X25519 or 1216-byte X-Wing, hex)");
   if (terms.contest !== undefined && terms.contest !== true) throw new TypeError("terms.contest must be true or absent");
   if (!Number.isInteger(terms.maxAttempts) || terms.maxAttempts < 1 || terms.maxAttempts > 10) throw new TypeError("terms.maxAttempts must be 1 to 10");
   if (!/^\d+(\.\d{1,6})?$/.test(terms.bountyUsdg ?? "")) throw new TypeError("terms.bountyUsdg must be a decimal amount");

@@ -14,6 +14,7 @@ import { database } from "@/lib/env";
 import { firstLookEnds, firstLookRules, firstLookViewer, heldBackFrom, utcClock } from "@/lib/first-look";
 import { proofEligible } from "@/lib/proof";
 import { currentWallet } from "@/lib/session";
+import { tokenBuyUrl } from "@/lib/token";
 import { EXPLORER, deadlineText, shortAddress, usdg } from "@/lib/task-view";
 
 export const metadata: Metadata = { title: "Task" };
@@ -64,7 +65,7 @@ function contestLifecycle(task: TaskRow, attempts: AttemptRow[]) {
   const reached = { draft: 0, open: 1, checking: 1, cancelled: 1, expired: 1, won: 2, paying: 3, paid: 4 }[task.state as string] ?? 1;
   const steps: [string, React.ReactNode, string][] = [
     ["Published", <>Commitment <code>{task.commitment.slice(0, 18)}…</code>, terms public below</>, when(task.created_at)],
-    ["Open to every wallet", task.state === "expired" ? "Ended without a winner" : `${attempts.length} ${attempts.length === 1 ? "entry" : "entries"} so far, no request needed`, ""],
+    [task.holder_min ? "Open to token holders" : "Open to every wallet", task.state === "expired" ? "Ended without a winner" : `${attempts.length} ${attempts.length === 1 ? "entry" : "entries"} so far, no request needed`, ""],
     ["Won", won ? `${shortAddress(won.worker)}, entry ${won.attempt}: condition true` : "The first condition-true verdict wins", won ? when(won.created_at) : ""],
     ["Locked for the winner", task.agreement_id ? <>{usdg(task.bounty_usdg)} in escrow agreement #{task.agreement_id}, payee the winner</> : "The bounty is locked for the winner's wallet after the win", ""],
     ["Paid", task.state === "paid" ? `${usdg(task.bounty_usdg)} released to ${shortAddress(task.worker)}` : "The arbiter releases only to the wallet its verdict names", task.state === "paid" ? when(task.updated_at) : ""],
@@ -115,7 +116,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
         eyebrow={`Task ${task.id}`}
         title={task.public_summary}
         lead={contest
-          ? `Open contest · Robinhood Chain · ${usdg(task.bounty_usdg)} · open until ${when(task.created_at + task.deadline_hours * 3600)} UTC`
+          ? `Open contest · Robinhood Chain · ${usdg(task.bounty_usdg)} · open until ${when(task.created_at + task.deadline_hours * 3600)} UTC${task.holder_min ? ` · holders only (at least ${task.holder_min} tokens)` : ""}`
           : `Exploit check · Robinhood Chain · ${usdg(task.bounty_usdg)} · deadline ${deadlineText(task.deadline_hours)} after lock`}
         right={<StatusBadge state={task.state} kind={task.kind} />}
       />
@@ -173,7 +174,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
         </div>
         <aside>
           {contest ? (
-            <ContestActions task={publicTask(task)} isRequester={role === "requester"} wallet={wallet} />
+            <ContestActions task={publicTask(task)} isRequester={role === "requester"} wallet={wallet} buyUrl={tokenBuyUrl()} />
           ) : (
             <TaskActions task={publicTask(task)} role={role} wallet={wallet} paymentPending={task.state === "checking" && task.winning_attempt !== null} firstLook={firstLook} />
           )}

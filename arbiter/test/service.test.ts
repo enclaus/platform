@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type TaskTerms, generateKeyPair, openText, seal, verdictFromJson, verifyVerdict } from "@enclaus/core";
+import { type TaskTerms, generateKeyPair, generateXWingKeyPair, openAnyText, openText, sealTo, verdictFromJson, verifyVerdict } from "@enclaus/core";
 import type { Verdict as RunVerdict } from "@enclaus/runner";
 import { loadOrCreateKeys } from "../src/keys.ts";
 import { createArbiterService } from "../src/service.ts";
@@ -18,7 +18,7 @@ import { SettlementError, SettlementStore, checkAgreementForRecord } from "../sr
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../fixtures");
 const fixture = (name: string, file: string) => readFileSync(path.join(FIXTURES, name, file), "utf8");
 
-type Started = { url: string; close: () => Promise<void>; sealingPublicKey: string; signer: `0x${string}` };
+type Started = { url: string; close: () => Promise<void>; sealingPublicKey: string; sealingPublicKeyV2: string; signer: `0x${string}` };
 
 async function start(runCheck?: () => Promise<RunVerdict>, settlement?: { chainRpcUrl?: string }, accessToken?: string): Promise<Started & { settlements: SettlementStore }> {
   const dir = await mkdtemp(path.join(tmpdir(), "enclaus-arbiter-test-"));
@@ -31,6 +31,7 @@ async function start(runCheck?: () => Promise<RunVerdict>, settlement?: { chainR
     url: `http://127.0.0.1:${port}`,
     close: () => new Promise((resolve) => server.close(() => resolve())),
     sealingPublicKey: keys.sealingPublicKey,
+    sealingPublicKeyV2: keys.sealingV2.publicKey,
     signer: keys.signer.address,
     settlements,
   };
@@ -56,8 +57,8 @@ async function sealedRequest(arbiterKey: string, requesterKey: string, overrides
   return {
     taskId,
     attempt,
-    terms: await seal(JSON.stringify(terms), arbiterKey, `task-terms:${taskId}`),
-    exploit: await seal(exploit, arbiterKey, `exploit:${taskId}:${attempt}`),
+    terms: await sealTo(JSON.stringify(terms), arbiterKey, `task-terms:${taskId}`),
+    exploit: await sealTo(exploit, arbiterKey, `exploit:${taskId}:${attempt}`),
   };
 }
 
@@ -88,6 +89,20 @@ describe("arbiter service (stubbed runner)", () => {
     expect(verdict.mode).toBe("SIMULATED");
     expect(await verifyVerdict(verdict, body.signature, arbiter.signer)).toBe(true);
     expect(JSON.parse(await openText(body.details, requester.privateKey, "verdict:t1:1")).message).toBe("stub");
+  });
+
+  it("takes format v2 (X-Wing) boxes and seals the details to a v2 requester key", async () => {
+    const requesterV2 = await generateXWingKeyPair();
+    const attestation = await (await fetch(`${arbiter.url}/attestation`)).json();
+    expect(attestation.sealingPublicKeyV2).toBe(arbiter.sealingPublicKeyV2);
+    const response = await post(arbiter.url, await sealedRequest(arbiter.sealingPublicKeyV2, requesterV2.publicKey));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.details.v).toBe(2);
+    expect(JSON.parse(await openAnyText(body.details, { v2: requesterV2 }, "verdict:t1:1")).message).toBe("stub");
+    // A v2 box to another X-Wing key is refused.
+    const stranger = await generateXWingKeyPair();
+    expect((await post(arbiter.url, await sealedRequest(stranger.publicKey, requesterV2.publicKey))).status).toBe(400);
   });
 
   it("refuses an exploit sealed for another attempt (no replay)", async () => {
@@ -151,6 +166,7 @@ describe("arbiter service (stubbed runner)", () => {
     expect(second.created).toBe(false);
     expect(second.keys.signer.address).toBe(first.keys.signer.address);
     expect(second.keys.sealingPublicKey).toBe(first.keys.sealingPublicKey);
+    expect(second.keys.sealingV2.publicKey).toBe(first.keys.sealingV2.publicKey);
   });
 });
 

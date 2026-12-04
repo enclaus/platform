@@ -8,6 +8,7 @@
 import { type Address, type Hex, sha256, toBytes } from "viem";
 import { createSiweMessage } from "viem/siwe";
 import { type KeyPair, keyPairFromSeed } from "./sealing.ts";
+import { type XWingKeyPair, xwingKeyPairFromSeed } from "./sealing-v2.ts";
 
 export const SIGN_IN_CHAIN_ID = 4663;
 export const SIGN_IN_SECONDS = 10 * 60;
@@ -41,6 +42,15 @@ export function sealingKeyMessage(address: Address): string {
 export function sealingKeyFromSignature(signature: Hex): Promise<KeyPair> {
   const seed = toBytes(sha256(new Uint8Array([...toBytes("enclaus-sealing-key:v1|"), ...toBytes(signature)])));
   return keyPairFromSeed(seed);
+}
+
+/**
+ * The format v2 (X-Wing, hybrid post-quantum) key pair for the same signature as v1. The seed uses
+ * its own domain label, so the two keys are unrelated, and a person needs no second signature.
+ */
+export function sealingKeyV2FromSignature(signature: Hex): Promise<XWingKeyPair> {
+  const seed = toBytes(sha256(new Uint8Array([...toBytes("enclaus-sealing-key:v2|"), ...toBytes(signature)])));
+  return xwingKeyPairFromSeed(seed);
 }
 
 /** Suffix of an ERC-6492 signature: a smart account that is not deployed yet signs with its deploy data. */

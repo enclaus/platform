@@ -30,6 +30,20 @@ function build(overrides: { events?: ReturnType<typeof event>[]; reportData?: st
 }
 
 describe("verifyArbiterAttestation", () => {
+  it("binds a v2 (X-Wing) sealing key and refuses a stripped or swapped one", async () => {
+    const v2 = "cd".repeat(1216);
+    const bound = build({ reportData: reportDataOf(sealingPublicKey, signer, v2) });
+    const withV2 = { ...bound.doc, sealingPublicKeyV2: v2 };
+    await expect(verifyArbiterAttestation(withV2, { verifyQuote: bound.verifyQuote, publishedComposeHashes: [composeHash] })).resolves.toMatchObject({ sealingPublicKeyV2: v2 });
+    // The same quote without the v2 key, or with another one, no longer matches.
+    await expect(verifyArbiterAttestation(bound.doc, { verifyQuote: bound.verifyQuote, publishedComposeHashes: [composeHash] })).rejects.toThrow(/does not bind/);
+    await expect(verifyArbiterAttestation({ ...withV2, sealingPublicKeyV2: "ef".repeat(1216) }, { verifyQuote: bound.verifyQuote, publishedComposeHashes: [composeHash] })).rejects.toThrow(/does not bind/);
+    // A v1 quote cannot be passed off as carrying a v2 key.
+    const v1 = build();
+    await expect(verifyArbiterAttestation({ ...v1.doc, sealingPublicKeyV2: v2 }, { verifyQuote: v1.verifyQuote, publishedComposeHashes: [composeHash] })).rejects.toThrow(/does not bind/);
+  });
+
+
   it("accepts a quote that binds the keys, replays, and runs a published build", async () => {
     const { doc, verifyQuote } = build();
     await expect(verifyArbiterAttestation(doc, { verifyQuote, publishedComposeHashes: [composeHash] })).resolves.toMatchObject({ composeHash, signer, tcbStatus: "UpToDate" });

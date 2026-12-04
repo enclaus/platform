@@ -368,3 +368,25 @@ a.filter { display: inline-flex; align-items: center; text-decoration: none; }
 
 /* Code boxes and scroll areas: thin dark scrollbars instead of the browser's default. */
 .field textarea, .sealed-view, .main { scrollbar-width: thin; scrollbar-color: var(--hairline) transparent; }
+
+/* ---------- Dashboard: compact sign-in line, payouts, holder benefits ---------- */
+.login-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-5); padding: var(--space-4) var(--space-5); background: var(--panel); border: 1px solid var(--hairline-soft); margin-bottom: var(--space-5); }
+.login-bar p { margin: 0; color: var(--muted); font-size: 14px; }
+.login-bar b { color: var(--cream); font-weight: 600; }
+.login-bar .eyebrow { white-space: nowrap; }
+table.data--static tbody tr { cursor: default; }
+table.data .tx-link { display: inline-flex; align-items: center; gap: 4px; color: #8ab8ee; }
+table.data .tx-link:hover { text-decoration: underline; }
+.stat small a { color: #8ab8ee; text-decoration: none; }
+.stat small a:hover { text-decoration: underline; }
+.benefits { list-style: none; margin: var(--space-4) 0; padding: 0; border-top: 1px solid var(--hairline-soft); }
+.benefits li { display: flex; justify-content: space-between; align-items: center; gap: var(--space-4); padding: var(--space-3) 0; border-bottom: 1px solid var(--hairline-soft); }
+.benefits li a { color: var(--cream); font-size: 14px; text-decoration: none; }
+.benefits li a:hover { text-decoration: underline; }
+.benefits li small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.benefits .status { flex: none; }
+.side-stack { display: grid; gap: var(--space-4); }
+.side-stack .block + .block { margin-top: 0; }
+table.data--static td.num { white-space: nowrap; }
+.login-bar__action { display: grid; gap: 6px; justify-items: end; }
+.login-bar__action .wallet__error { margin: 0; max-width: 320px; text-align: right; }

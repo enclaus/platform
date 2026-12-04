@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { PageHead } from "@/components/PageHead";
+import { xwingKeyId } from "@enclaus/core";
 import { type Attestation, arbiterAttestation } from "@/lib/api";
 
 export const metadata: Metadata = { title: "Arbiter" };
@@ -18,6 +19,8 @@ async function load(): Promise<{ arbiter: Attestation | null; error?: string }> 
 export default async function ArbiterPage() {
   const { arbiter, error } = await load();
   const enclave = arbiter?.mode === "TDX";
+  // The X-Wing key is 1216 bytes: show its id (SHA-256), which is what v2 boxes name.
+  const keyIdV2 = arbiter?.sealingPublicKeyV2 ? await xwingKeyId(arbiter.sealingPublicKeyV2) : null;
   return (
     <>
       <PageHead
@@ -34,7 +37,8 @@ export default async function ArbiterPage() {
             {enclave ? <div><dt>Intel TCB status</dt><dd>{arbiter.tcbStatus ?? "-"}</dd></div> : null}
             {arbiter.verifiedAt ? <div><dt>Last verified by Enclaus</dt><dd>{new Date(arbiter.verifiedAt * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC</dd></div> : null}
             <div><dt>Signer</dt><dd><code>{arbiter.signer}</code></dd></div>
-            <div><dt>Sealing key</dt><dd><code>{arbiter.sealingPublicKey}</code></dd></div>
+            <div><dt>Sealing key (v1, X25519)</dt><dd><code>{arbiter.sealingPublicKey}</code></dd></div>
+            {keyIdV2 ? <div><dt>Sealing key v2 (X-Wing, hybrid post-quantum), id</dt><dd><code>{keyIdV2}</code></dd></div> : null}
             {arbiter.composeHash ? <div><dt>Build (compose hash)</dt><dd><code>{arbiter.composeHash}</code></dd></div> : null}
           </dl>
         ) : (

@@ -1,6 +1,7 @@
 // GET /api/tasks/:id   public metadata for anyone; sealed boxes only for the people who can open them.
 // Open contests also return their terms in the clear (publicTerms): anyone may enter.
 import { NextResponse } from "next/server";
+import { recipientIdOf } from "@enclaus/core";
 import { ApiError, isWallet, publicTask, route } from "@/lib/api";
 import { boxesOf, getTask } from "@/lib/db";
 import { database } from "@/lib/env";
@@ -21,7 +22,8 @@ export const GET = route(async (_request: Request, { params }: { params: Promise
     boxes.terms = (await boxesOf(db, id, "terms")).map((b) => JSON.parse(b.body));
     boxes.verdicts = (await boxesOf(db, id, "verdict-details")).map((b) => ({ attempt: b.attempt, box: JSON.parse(b.body) }));
   } else if (isWorker) {
-    boxes.terms = (await boxesOf(db, id, "terms", task.worker_key!)).map((b) => JSON.parse(b.body));
+    const own = [await recipientIdOf(task.worker_key!), ...(task.worker_key_v2 ? [await recipientIdOf(task.worker_key_v2)] : [])];
+    boxes.terms = (await Promise.all(own.map((recipient) => boxesOf(db, id, "terms", recipient)))).flat().map((b) => JSON.parse(b.body));
   }
   const attempts = (await db.prepare("SELECT attempt, worker, outcome, verdict_json, signature, created_at FROM attempts WHERE task_id = ? ORDER BY attempt").bind(id).all()).results;
   // First look: while set and in the future, only token holders (and the requester) can ask for it.

@@ -33,6 +33,7 @@ async function post() {
       maxAttempts: meta.maxAttempts ?? 3, // collateral-desk: 10, since one worker gets the task
       deadlineHours: meta.deadlineHours ?? 72, // case.json may set its own (collateral-desk: 7 days)
       contest: meta.mode === "contest", // open contest: public terms, any wallet may submit (starter wallet only)
+      holderMinTokens: meta.holderMin, // optional, contests only: whole tokens a wallet must hold to submit (tier B)
     });
     posted[name] = task.id;
     writeFileSync(STATE, JSON.stringify(posted, null, 2));

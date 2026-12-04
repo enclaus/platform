@@ -6,10 +6,10 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { Address, Hex } from "viem";
-import { type SealedBox, type TaskTerms, openText, seal } from "@enclaus/core";
+import { type AnySealedBox, type TaskTerms, openAnyText, sealTo } from "@enclaus/core";
 import { refundTx } from "@enclaus/escrow";
 import { callApi, ApiCallError } from "@/lib/client/api";
-import { unlockKey } from "@/lib/client/keys";
+import { type ArbiterKeys, unlockKey } from "@/lib/client/keys";
 import { errorText, sendOnRobinhood } from "@/lib/client/wallet";
 import { type PublicTask, shortAddress, usdg } from "@/lib/task-view";
 
@@ -18,7 +18,7 @@ type Role = "requester" | "worker" | "viewer";
 interface Detail {
   task: PublicTask;
   role: Role;
-  boxes: { terms?: SealedBox[]; verdicts?: { attempt: number; box: SealedBox }[] };
+  boxes: { terms?: AnySealedBox[]; verdicts?: { attempt: number; box: AnySealedBox }[] };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -51,11 +51,12 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
 
   /** Opens the terms box sealed to this person's key. */
   async function openTerms(): Promise<{ terms: TaskTerms; text: string }> {
-    const key = await unlockKey(wallet!);
+    const keys = await unlockKey(wallet!);
     const detail = await callApi<Detail>(`/api/tasks/${task.id}`);
-    const box = detail.boxes.terms?.find((b) => b.to === key.publicKey);
+    // Our copy is format v2 (named by key id) or v1 (named by the X25519 key), whichever it was sealed as.
+    const box = detail.boxes.terms?.find((b) => b.to === keys.v2.keyId) ?? detail.boxes.terms?.find((b) => b.to === keys.v1.publicKey);
     if (!box) throw new Error("No copy of the terms is sealed to your key. Was the task posted from another wallet?");
-    const text = await openText(box, key.privateKey, `task-terms:${task.id}`);
+    const text = await openAnyText(box, keys, `task-terms:${task.id}`);
     return { terms: JSON.parse(text) as TaskTerms, text };
   }
 
@@ -63,11 +64,11 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
 
   const showVerdicts = () =>
     run("Opening the verdict details", async () => {
-      const key = await unlockKey(wallet!);
+      const keys = await unlockKey(wallet!);
       const detail = await callApi<Detail>(`/api/tasks/${task.id}`);
       const opened = [];
       for (const v of detail.boxes.verdicts ?? []) {
-        const details = JSON.parse(await openText(v.box, key.privateKey, `verdict:${task.id}:${v.attempt}`)) as { message: string };
+        const details = JSON.parse(await openAnyText(v.box, keys, `verdict:${task.id}:${v.attempt}`)) as { message: string };
         opened.push({ attempt: v.attempt ?? 0, message: details.message });
       }
       setVerdicts(opened);
@@ -75,8 +76,9 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
 
   const request = () =>
     run("Requesting", async () => {
-      const key = await unlockKey(wallet!);
-      await callApi(`/api/tasks/${task.id}/request`, { workerKey: key.publicKey });
+      const keys = await unlockKey(wallet!);
+      // Both keys: the requester seals the terms to the v2 one; an older requester client uses v1.
+      await callApi(`/api/tasks/${task.id}/request`, { workerKey: keys.v1.publicKey, workerKeyV2: keys.v2.publicKey });
     });
 
   const approveAndLock = () =>
@@ -84,7 +86,7 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
       // 1. Read our own terms first: the worker's copy is sealed from them after the lock.
       const { text } = await openTerms();
       // 2. Bull builds the agreement; our server checked every field before returning it.
-      const prepared = await callApi<{ steps: { to: Address; data: Hex; value: string }[]; workerKey: string }>(`/api/tasks/${task.id}/lock/prepare`, {});
+      const prepared = await callApi<{ steps: { to: Address; data: Hex; value: string }[]; workerKey: string; workerKeyV2?: string | null }>(`/api/tasks/${task.id}/lock/prepare`, {});
       let lockTx: Hex | undefined;
       for (const [index, step] of prepared.steps.entries()) {
         setBusy(`Confirm in your wallet (${index + 1} of ${prepared.steps.length})`);
@@ -92,7 +94,7 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
       }
       // 3. Seal the terms to the worker and prove the lock. The server reads the receipt itself,
       //    so wait until the transaction is mined.
-      const workerTerms = await seal(text, prepared.workerKey, `task-terms:${task.id}`);
+      const workerTerms = await sealTo(text, prepared.workerKeyV2 ?? prepared.workerKey, `task-terms:${task.id}`);
       setBusy("Waiting for the lock to be mined");
       for (let i = 0; i < 60; i++) {
         try {
@@ -112,9 +114,9 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
   const submit = () =>
     run("Sealing your exploit", async () => {
       if (!exploit.includes("contract Exploit")) throw new Error("The source must define contract Exploit with function run(address target).");
-      const arbiter = await callApi<{ sealingPublicKey: string }>("/api/arbiter");
+      const arbiter = await callApi<ArbiterKeys>("/api/arbiter");
       const attempt = task.attemptsUsed + 1;
-      const box = await seal(exploit, arbiter.sealingPublicKey, `exploit:${task.id}:${attempt}`);
+      const box = await sealTo(exploit, arbiter.sealingPublicKeyV2 ?? arbiter.sealingPublicKey, `exploit:${task.id}:${attempt}`);
       setBusy("The arbiter is checking (two runs)");
       const result = await callApi<{ verdict: { outcome: string }; task: PublicTask; pending?: string }>(`/api/tasks/${task.id}/submit`, { exploit: box });
       if (result.verdict.outcome !== "condition-true") return `Attempt ${attempt}: ${result.verdict.outcome.replace("-", " ")}. ${result.task.state === "working" ? "You can try again." : "No attempts left."}`;

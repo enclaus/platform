@@ -14,7 +14,8 @@ declare global {
 
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
-export function WalletButton({ address }: { address: Address | null }) {
+/** `inline`: only the sign-in button (and its error), for prompts inside a page. */
+export function WalletButton({ address, inline = false }: { address: Address | null; inline?: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,6 +47,18 @@ export function WalletButton({ address }: { address: Address | null }) {
   async function signOut() {
     await fetch("/api/auth/logout", { method: "POST" });
     router.refresh();
+  }
+
+  if (inline) {
+    if (address) return null;
+    return (
+      <div className="login-bar__action">
+        <button type="button" className="button button--blue button--small chamfer" onClick={signIn} disabled={busy}>
+          {busy ? "Check your wallet…" : "Sign in with wallet"}
+        </button>
+        {error ? <p className="wallet__error" role="alert">{error}</p> : null}
+      </div>
+    );
   }
 
   if (address) {

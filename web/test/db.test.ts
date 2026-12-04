@@ -74,8 +74,8 @@ describe("tasks", () => {
   it("a declined request clears the worker and puts the task back on the market", async () => {
     const task = await newTask();
     await applyEvent(db, task.id, "publish");
-    await applyEvent(db, task.id, "request", { worker: "0xw", worker_key: "ab".repeat(32) });
-    expect(await applyEvent(db, task.id, "decline")).toMatchObject({ state: "open", worker: null, worker_key: null });
+    await applyEvent(db, task.id, "request", { worker: "0xw", worker_key: "ab".repeat(32), worker_key_v2: "cd".repeat(1216) });
+    expect(await applyEvent(db, task.id, "decline")).toMatchObject({ state: "open", worker: null, worker_key: null, worker_key_v2: null });
   });
 
   it("a worker out of attempts leaves the task exhausted until the deadline refund", async () => {

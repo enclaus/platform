@@ -20,7 +20,7 @@ export const POST = route(async (request: Request, { params }: { params: Promise
   if (!task) throw new ApiError(404, "no such task");
   if (!isWallet(task.requester, wallet)) throw new ApiError(403, "only the requester can confirm the lock");
   if (task.state !== "requested" || !task.worker || !task.worker_key) throw new ApiError(409, "the task is not waiting for a lock");
-  const workerTerms = await checkBox(body.workerTerms, task.worker_key, "terms for the worker");
+  const workerTerms = await checkBox(body.workerTerms, [task.worker_key, task.worker_key_v2], "terms for the worker");
 
   const receipt = await chainClient().getTransactionReceipt({ hash: body.txHash as Hex }).catch(() => null);
   if (!receipt) throw new ApiError(404, "transaction not found yet; wait for it to be mined and try again");

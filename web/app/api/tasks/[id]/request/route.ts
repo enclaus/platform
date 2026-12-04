@@ -1,7 +1,8 @@
 // POST /api/tasks/:id/request { workerKey }   a worker asks to take an open task.
 import { NextResponse } from "next/server";
 import { checkRequestLimits } from "@/lib/limits";
-import { ApiError, isWallet, publicTask, readJson, requireWallet, route } from "@/lib/api";
+import { sealingKeyVersion } from "@enclaus/core";
+import { ApiError, isSealingKey, isWallet, publicTask, readJson, requireWallet, route } from "@/lib/api";
 import { applyEvent, getTask } from "@/lib/db";
 import { database } from "@/lib/env";
 import { firstLookEnds, firstLookRules, firstLookViewer, heldBackFrom, utcClock } from "@/lib/first-look";
@@ -9,8 +10,9 @@ import { firstLookEnds, firstLookRules, firstLookViewer, heldBackFrom, utcClock 
 export const POST = route(async (request: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   const worker = await requireWallet();
-  const { workerKey } = await readJson<{ workerKey?: string }>(request);
+  const { workerKey, workerKeyV2 } = await readJson<{ workerKey?: string; workerKeyV2?: string }>(request);
   if (!/^[0-9a-f]{64}$/.test(workerKey ?? "")) throw new ApiError(400, "workerKey must be your 32-byte X25519 public key (hex)");
+  if (workerKeyV2 !== undefined && !(isSealingKey(workerKeyV2) && sealingKeyVersion(workerKeyV2) === 2)) throw new ApiError(400, "workerKeyV2 must be your 1216-byte X-Wing public key (lowercase hex)");
   const db = database();
   const task = await getTask(db, id);
   if (!task) throw new ApiError(404, "no such task");
@@ -21,5 +23,5 @@ export const POST = route(async (request: Request, { params }: { params: Promise
     throw new ApiError(403, `this task is open to token holders first; every wallet can ask for it from ${utcClock(firstLookEnds(task, rules)!)}`);
   }
   await checkRequestLimits(db, worker);
-  return NextResponse.json({ task: publicTask(await applyEvent(db, id, "request", { worker, worker_key: workerKey })) });
+  return NextResponse.json({ task: publicTask(await applyEvent(db, id, "request", { worker, worker_key: workerKey, ...(workerKeyV2 ? { worker_key_v2: workerKeyV2 } : {}) })) });
 });

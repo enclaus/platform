@@ -4,6 +4,19 @@
 import { type Address, getAddress, isAddress } from "viem";
 import { optionalEnv } from "./env";
 
+/** Where to get the token: the TOKEN_BUY_URL setting, https only. Null while unset or invalid, so no link is shown.
+ *  Never hardcode a venue here: the user chooses it and can change it without a deploy. */
+export function tokenBuyUrl(): string | null {
+  const value = optionalEnv("TOKEN_BUY_URL");
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export const EXPLORER_TOKEN_URL = "https://robinhoodchain.blockscout.com/token/";
 
 /** The token address (checksummed), or null while the token does not exist. */

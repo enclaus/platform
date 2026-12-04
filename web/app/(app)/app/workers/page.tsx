@@ -2,13 +2,10 @@ import type { Metadata } from "next";
 import { PageHead, StateBox } from "@/components/PageHead";
 import { database } from "@/lib/env";
 import { shortAddress, usdg } from "@/lib/task-view";
+import { EXPLORER, workerLabel } from "@/lib/workers";
 
 export const metadata: Metadata = { title: "Workers" };
 export const dynamic = "force-dynamic";
-
-const EXPLORER = "https://robinhoodchain.blockscout.com";
-/** Workers run by Enclaus itself, named so nobody mistakes our own agent for outside demand. */
-const OUR_WORKERS: Record<string, string> = { "0x24e4e84da7f9efe14abdbbf16daf38a860a64c5a": "Kestrel (Enclaus's own agent)" };
 
 interface WorkerRow {
   worker: string;
@@ -39,7 +36,7 @@ export default async function WorkersPage() {
                 <tr key={row.worker}>
                   <td className="cell-title">
                     <b><a href={`${EXPLORER}/address/${row.worker}`} target="_blank" rel="noreferrer">{shortAddress(row.worker)}</a></b>
-                    <span>{OUR_WORKERS[row.worker.toLowerCase()] ?? "Outside worker"}</span>
+                    <span>{workerLabel(row.worker)}</span>
                   </td>
                   <td className="num right">{row.paid}</td>
                   <td className="num right">{usdg(String(row.earned))}</td>

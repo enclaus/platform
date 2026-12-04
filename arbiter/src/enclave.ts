@@ -9,7 +9,8 @@
 // to anyone who checks the attestation's compose hash; making them public by rule needs dstack's
 // on-chain KMS (a follow-up).
 //
-// Quote: one TDX quote whose report data is reportDataOf(keys), i.e. it binds both public keys. A
+// Quote: one TDX quote whose report data is reportDataOf(keys), i.e. it binds all public keys (the
+// v1 X25519 key, the v2 X-Wing key and the signer). A
 // verifier checks Intel's signature on the quote, that its report data equals that hash, and that
 // the event log's compose hash is the published one. The quote is the same for the life of the
 // keys, so it is fetched once at start.
@@ -20,12 +21,13 @@
 import { DstackClientV0 } from "@phala/dstack-sdk";
 import { hexToBytes, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { keyPairFromSeed, reportDataOf } from "@enclaus/core";
+import { keyPairFromSeed, reportDataOf, xwingKeyPairFromSeed } from "@enclaus/core";
 import type { ArbiterKeys } from "./keys.ts";
 
 /** Domain-separated key paths. Changing them changes the arbiter's keys. */
 const SIGNER_PATH = "enclaus/arbiter/signer/v1";
 const SEALING_PATH = "enclaus/arbiter/sealing/v1";
+const SEALING_V2_PATH = "enclaus/arbiter/sealing/v2";
 
 export interface EnclaveQuote {
   /** TDX quote, hex without 0x. */
@@ -41,18 +43,22 @@ export interface EnclaveQuote {
 export async function enclaveKeysAndQuote(client = new DstackClientV0()): Promise<{ keys: ArbiterKeys; quote: EnclaveQuote }> {
   const signerKey = (await client.getKey(SIGNER_PATH, "signer", "secp256k1")).key;
   const sealingSeed = (await client.getKey(SEALING_PATH, "sealing", "secp256k1")).key;
-  if (signerKey.length !== 32 || sealingSeed.length !== 32) throw new Error("dstack returned a key that is not 32 bytes");
+  const xwingSeed = (await client.getKey(SEALING_V2_PATH, "sealing-v2", "secp256k1")).key;
+  if (signerKey.length !== 32 || sealingSeed.length !== 32 || xwingSeed.length !== 32) throw new Error("dstack returned a key that is not 32 bytes");
   const signer = privateKeyToAccount(toHex(signerKey));
   const sealing = await keyPairFromSeed(sealingSeed);
+  // X-Wing's secret key is its seed, so the key pair keeps a copy; only the raw dstack buffer is wiped.
+  const sealingV2 = await xwingKeyPairFromSeed(new Uint8Array(xwingSeed));
   // Drop the raw bytes now: from here on only the non-extractable CryptoKey and the account hold them.
   signerKey.fill(0);
   sealingSeed.fill(0);
+  xwingSeed.fill(0);
 
-  const reportData = hexToBytes(reportDataOf(sealing.publicKey, signer.address));
+  const reportData = hexToBytes(reportDataOf(sealing.publicKey, signer.address, sealingV2.publicKey));
   const quoted = await client.getQuote(reportData);
   const info = await client.info();
   return {
-    keys: { sealingPublicKey: sealing.publicKey, sealingPrivateKey: sealing.privateKey, signer },
+    keys: { sealingPublicKey: sealing.publicKey, sealingPrivateKey: sealing.privateKey, sealingV2, signer },
     quote: {
       quote: String(quoted.quote).replace(/^0x/, ""),
       eventLog: quoted.event_log,

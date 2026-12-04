@@ -3,19 +3,20 @@
 // worker nothing. The signed verdict is verified against the arbiter's published signer before it
 // is stored, and the requester's copy of the details is stored sealed.
 //
-// Open contests: any signed-in wallet may submit while the contest is open. `attempt` is the number
+// Open contests: any signed-in wallet (holders only, when the contest has a minimum) may submit while the contest is open. `attempt` is the number
 // the exploit was sealed to (task attemptsUsed + 1). One submission is checked at a time: the attempt
 // is reserved with a compare-and-set before the enclave runs, so two wallets can never both win; a
 // second wallet gets "busy" without using anything. The verdict names the submitting wallet, and only
 // that wallet can be paid (the arbiter checks the payee).
 import { NextResponse } from "next/server";
 import { type Verdict, verdictFromJson, verifyVerdict } from "@enclaus/core";
-import { ApiError, arbiterAttestation, arbiterFetch, requireArbiterAwake, checkBox, isWallet, publicTask, readJson, requireWallet, route } from "@/lib/api";
+import { ApiError, arbiterAttestation, arbiterFetch, requireArbiterAwake, checkBox, checkBoxShape, isWallet, publicTask, readJson, requireWallet, route } from "@/lib/api";
 import { addBox, applyEvent, boxesOf, getTask } from "@/lib/db";
 import { settleTask } from "@/lib/settle";
 import { checkContestSubmitLimits, checkSubmitLimits } from "@/lib/limits";
 import { database } from "@/lib/env";
 import { KESTREL } from "@/lib/contest";
+import { assertHolderAccess } from "@/lib/contest-gate";
 import { ConflictError, type Db, type TaskRow } from "@/lib/db";
 import type { Address } from "viem";
 
@@ -36,7 +37,7 @@ export const POST = route(async (request: Request, { params }: { params: Promise
   // Counted only once the enclave is up, so "starting" retries do not use the hourly allowance.
   await checkSubmitLimits(db, worker);
   const arbiter = await arbiterAttestation();
-  const exploit = await checkBox(body.exploit, arbiter.sealingPublicKey, "the exploit");
+  const exploit = await checkBox(body.exploit, [arbiter.sealingPublicKey, arbiter.sealingPublicKeyV2], "the exploit");
   const [termsForArbiter] = await boxesOf(db, id, "terms", arbiter.sealingPublicKey);
   if (!termsForArbiter) throw new ApiError(409, "the arbiter's key changed since this task was sealed; the task must be posted again");
 
@@ -60,7 +61,7 @@ export const POST = route(async (request: Request, { params }: { params: Promise
   }
 
   await addBox(db, { id: exploit.id, task_id: id, kind: "exploit", attempt, recipient: exploit.box.to, body: JSON.stringify(exploit.box) });
-  const details = await checkBox(result.details, result.details?.to ?? "", "verdict details");
+  const details = await checkBoxShape(result.details, "verdict details");
   await addBox(db, { id: details.id, task_id: id, kind: "verdict-details", attempt, recipient: details.box.to, body: JSON.stringify(details.box) });
   await db
     .prepare("INSERT INTO attempts (task_id, attempt, worker, outcome, verdict_json, signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
@@ -99,11 +100,13 @@ async function submitToContest(db: Db, task: TaskRow, worker: Address, body: { e
     throw new ApiError(409, `the next attempt number is now ${attempt}: seal your exploit to "exploit:${id}:${attempt}" and submit again (nothing was used)`);
   }
 
+  // Holder-only contests: checked first, so a wallet that may not enter never wakes the enclave or uses a limit.
+  await assertHolderAccess(task.holder_min, worker);
   await requireArbiterAwake();
   await checkContestSubmitLimits(db, id, worker);
   await checkSubmitLimits(db, worker);
   const arbiter = await arbiterAttestation();
-  const exploit = await checkBox(body.exploit, arbiter.sealingPublicKey, "the exploit");
+  const exploit = await checkBox(body.exploit, [arbiter.sealingPublicKey, arbiter.sealingPublicKeyV2], "the exploit");
   const [termsForArbiter] = await boxesOf(db, id, "terms", arbiter.sealingPublicKey);
   if (!termsForArbiter) throw new ApiError(409, "the arbiter's key changed since this contest was sealed; it must be posted again");
 
@@ -138,7 +141,7 @@ async function submitToContest(db: Db, task: TaskRow, worker: Address, body: { e
     }
 
     await addBox(db, { id: exploit.id, task_id: id, kind: "exploit", attempt, recipient: exploit.box.to, body: JSON.stringify(exploit.box) });
-    const details = await checkBox(result.details, result.details?.to ?? "", "verdict details");
+    const details = await checkBoxShape(result.details, "verdict details");
     await addBox(db, { id: details.id, task_id: id, kind: "verdict-details", attempt, recipient: details.box.to, body: JSON.stringify(details.box) });
     await db
       .prepare("INSERT INTO attempts (task_id, attempt, worker, outcome, verdict_json, signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")

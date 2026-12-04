@@ -24,14 +24,16 @@ import {
   type ArbiterAttestationDoc,
   type Condition,
   type KeyPair,
-  type SealedBox,
+  type AnySealedBox,
   type TaskTerms,
   commitmentOfTerms,
-  openText,
+  openAnyText,
   randomSalt,
-  seal,
+  sealTo,
   sealingKeyFromSignature,
   sealingKeyMessage,
+  sealingKeyV2FromSignature,
+  type XWingKeyPair,
   signInMessage,
   validateTerms,
   verifyArbiterAttestation,
@@ -51,6 +53,8 @@ export interface PublicTask {
   id: string;
   /** "contest": an open contest, any wallet may submit without asking; "exclusive": one approved worker. */
   kind?: "exclusive" | "contest";
+  /** Contests: whole tokens a wallet must hold to submit, or null when every wallet may. */
+  holderMin?: string | null;
   state: string;
   requester: string;
   worker: string | null;
@@ -96,6 +100,8 @@ export interface SteerState {
 
 export interface VerifiedArbiter {
   sealingPublicKey: string;
+  /** Format v2 (X-Wing, hybrid post-quantum) key, bound in the quote; null for an older arbiter. */
+  sealingPublicKeyV2: string | null;
   signer: Address;
   composeHash: string;
   tcbStatus: string;
@@ -116,6 +122,8 @@ export interface NewTask {
    * from the requester wallet after a win. Only the Enclaus starter wallet may post contests for now.
    */
   contest?: boolean;
+  /** Contests only: whole tokens (a decimal string) a wallet must hold to submit, for a holder-only contest. */
+  holderMinTokens?: string;
 }
 
 export interface LockPlan {
@@ -127,6 +135,8 @@ export interface LockPlan {
   contract: Address;
   steps: { to: Address; data: Hex; value: bigint }[];
   workerKey: string;
+  /** The worker's format v2 key when they gave one; the terms are sealed to it then. */
+  workerKeyV2: string | null;
 }
 
 export interface ClientOptions {
@@ -162,6 +172,7 @@ export class EnclausClient {
   private readonly verifyQuote: typeof verifyQuoteWithIntel;
   private cookie: string | null = null;
   private key: KeyPair | null = null;
+  private keyV2: XWingKeyPair | null = null;
   private arbiter: VerifiedArbiter | null = null;
 
   constructor(options: ClientOptions) {
@@ -215,8 +226,17 @@ export class EnclausClient {
 
   /** The wallet's sealing key: the same derivation as the browser, so the owner can open the same boxes there. */
   async sealingKey(): Promise<KeyPair> {
-    this.key ??= await sealingKeyFromSignature(await this.account.signMessage({ message: sealingKeyMessage(this.address) }));
-    return this.key;
+    return (await this.sealingKeys()).v1;
+  }
+
+  /** Both sealing keys from the one signature: v1 (X25519) and v2 (X-Wing, hybrid post-quantum). */
+  async sealingKeys(): Promise<{ v1: KeyPair; v2: XWingKeyPair }> {
+    if (!this.key || !this.keyV2) {
+      const signature = await this.account.signMessage({ message: sealingKeyMessage(this.address) });
+      this.key = await sealingKeyFromSignature(signature);
+      this.keyV2 = await sealingKeyV2FromSignature(signature);
+    }
+    return { v1: this.key, v2: this.keyV2 };
   }
 
   // ---------------------------------------------------------------- chain
@@ -260,7 +280,7 @@ export class EnclausClient {
     if (!response.ok) throw new EnclausError(response.status, doc.error ?? "the arbiter's attestation is not available");
     const published = await this.publishedComposeHashes();
     const result = await verifyArbiterAttestation(doc, { verifyQuote: this.verifyQuote, publishedComposeHashes: published });
-    this.arbiter = { sealingPublicKey: result.sealingPublicKey, signer: result.signer as Address, composeHash: result.composeHash, tcbStatus: result.tcbStatus };
+    this.arbiter = { sealingPublicKey: result.sealingPublicKey, sealingPublicKeyV2: result.sealingPublicKeyV2, signer: result.signer as Address, composeHash: result.composeHash, tcbStatus: result.tcbStatus };
     return this.arbiter;
   }
 
@@ -287,7 +307,7 @@ export class EnclausClient {
     return (await this.api<{ tasks: PublicTask[] }>("/api/tasks?view=work")).tasks;
   }
 
-  async task(id: string): Promise<{ task: PublicTask; role: string; boxes: { terms?: SealedBox[] }; attempts: unknown[]; publicTerms?: TaskTerms | null }> {
+  async task(id: string): Promise<{ task: PublicTask; role: string; boxes: { terms?: AnySealedBox[] }; attempts: unknown[]; publicTerms?: TaskTerms | null }> {
     return this.api(`/api/tasks/${encodeURIComponent(id)}`);
   }
 
@@ -310,8 +330,8 @@ export class EnclausClient {
 
   /** Asks to work on a task. The requester sees this wallet and decides. */
   async requestTask(id: string): Promise<PublicTask> {
-    const key = await this.sealingKey();
-    return (await this.api<{ task: PublicTask }>(`/api/tasks/${encodeURIComponent(id)}/request`, { workerKey: key.publicKey })).task;
+    const keys = await this.sealingKeys();
+    return (await this.api<{ task: PublicTask }>(`/api/tasks/${encodeURIComponent(id)}/request`, { workerKey: keys.v1.publicKey, workerKeyV2: keys.v2.publicKey })).task;
   }
 
   /**
@@ -327,10 +347,10 @@ export class EnclausClient {
       if (!terms.contest || commitmentOfTerms(terms) !== detail.task.commitment) throw new EnclausError(502, "the contest's public terms do not match its commitment");
       return terms;
     }
-    const key = await this.sealingKey();
-    const box = detail.boxes.terms?.find((candidate) => candidate.to === key.publicKey);
+    const keys = await this.sealingKeys();
+    const box = detail.boxes.terms?.find((candidate) => candidate.to === keys.v2.keyId) ?? detail.boxes.terms?.find((candidate) => candidate.to === keys.v1.publicKey);
     if (!box) throw new EnclausError(403, "no terms are sealed to this wallet's key for that task (not approved yet, or another wallet)");
-    return JSON.parse(await openText(box, key.privateKey, `task-terms:${id}`)) as TaskTerms;
+    return JSON.parse(await openAnyText(box, keys, `task-terms:${id}`)) as TaskTerms;
   }
 
   /**
@@ -351,7 +371,7 @@ export class EnclausClient {
       let retry = 15_000;
       if (task.state === "open" || task.state === "working") {
         const attempt = task.attemptsUsed + 1;
-        const exploit = await seal(exploitSource, arbiter.sealingPublicKey, `exploit:${id}:${attempt}`);
+        const exploit = await sealTo(exploitSource, arbiter.sealingPublicKeyV2 ?? arbiter.sealingPublicKey, `exploit:${id}:${attempt}`);
         try {
           return await this.api(`/api/tasks/${encodeURIComponent(id)}/submit`, contest ? { exploit, attempt } : { exploit });
         } catch (error) {
@@ -378,8 +398,12 @@ export class EnclausClient {
   /** Seals a new task (to the verified arbiter and to this wallet) and posts it. No money moves yet. */
   async postTask(input: NewTask): Promise<PublicTask> {
     amountUnits(input.bountyUsdg); // positive, <= 6 decimals, <= the pilot cap
+    if (input.holderMinTokens !== undefined && !input.contest) throw new EnclausError(400, "holderMinTokens is only for contests");
     const arbiter = await this.verifyArbiter();
-    const key = await this.sealingKey();
+    const keys = await this.sealingKeys();
+    // Format v2 (hybrid post-quantum) once the verified arbiter has an X-Wing key; an older one cannot open v2.
+    const arbiterKey = arbiter.sealingPublicKeyV2 ?? arbiter.sealingPublicKey;
+    const ownKey = arbiter.sealingPublicKeyV2 ? keys.v2.publicKey : keys.v1.publicKey;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
     const terms: TaskTerms = {
       v: 1,
@@ -388,14 +412,14 @@ export class EnclausClient {
       condition: input.condition,
       bountyUsdg: input.bountyUsdg,
       maxAttempts: input.maxAttempts ?? 3,
-      requesterKey: key.publicKey,
+      requesterKey: ownKey,
       salt: randomSalt(),
       ...(input.contest ? { contest: true as const } : {}),
     };
     validateTerms(terms, id);
     const text = JSON.stringify(terms);
-    const sealed = { arbiter: await seal(text, arbiter.sealingPublicKey, `task-terms:${id}`), requester: await seal(text, key.publicKey, `task-terms:${id}`) };
-    const body = { id, commitment: commitmentOfTerms(terms), bountyUsdg: input.bountyUsdg, maxAttempts: terms.maxAttempts, deadlineHours: input.deadlineHours ?? 72, summary: input.summary, terms: sealed, requesterKey: key.publicKey, ...(input.contest ? { kind: "contest", publicTerms: terms } : {}) };
+    const sealed = { arbiter: await sealTo(text, arbiterKey, `task-terms:${id}`), requester: await sealTo(text, ownKey, `task-terms:${id}`) };
+    const body = { id, commitment: commitmentOfTerms(terms), bountyUsdg: input.bountyUsdg, maxAttempts: terms.maxAttempts, deadlineHours: input.deadlineHours ?? 72, summary: input.summary, terms: sealed, requesterKey: ownKey, ...(input.contest ? { kind: "contest", publicTerms: terms, ...(input.holderMinTokens !== undefined ? { holderMin: input.holderMinTokens } : {}) } : {}) };
     return (await this.api<{ task: PublicTask }>("/api/tasks", body)).task;
   }
 
@@ -405,26 +429,26 @@ export class EnclausClient {
     const { task } = await this.task(id);
     if (task.state !== "requested" || !task.worker) throw new EnclausError(409, `the task is ${task.state}; a worker must ask first`);
     const commitment = await this.commitmentOf(id);
-    const prepared = await this.api<{ steps: { to: Address; data: Hex; value: string }[]; workerKey: string; expiresAt: string }>(`/api/tasks/${encodeURIComponent(id)}/lock/prepare`, {});
+    const prepared = await this.api<{ steps: { to: Address; data: Hex; value: string }[]; workerKey: string; workerKeyV2?: string | null; expiresAt: string }>(`/api/tasks/${encodeURIComponent(id)}/lock/prepare`, {});
     // Re-check Bull's transactions here, as if they came straight from Bull: nothing from the app is trusted blindly.
     const checked = verifyBullAgreement(
       { chainId: 4663, agreement: BULL.agreement, steps: prepared.steps.map((step) => ({ transaction: step })) },
       { payer: this.address, payee: task.worker as Address, arbiter: arbiter.signer, amountUsdg: task.bountyUsdg, commitment, expiryHours: task.deadlineHours },
       { maxFeeWei: MAX_FEE_WEI, now: BigInt(Math.floor(Date.now() / 1000)) },
     );
-    return { taskId: id, worker: task.worker as Address, bountyUsdg: task.bountyUsdg, feeWei: checked.feeWei, deadlineHours: task.deadlineHours, contract: BULL.agreement, steps: checked.steps, workerKey: prepared.workerKey };
+    return { taskId: id, worker: task.worker as Address, bountyUsdg: task.bountyUsdg, feeWei: checked.feeWei, deadlineHours: task.deadlineHours, contract: BULL.agreement, steps: checked.steps, workerKey: prepared.workerKey, workerKeyV2: prepared.workerKeyV2 ?? null };
   }
 
   /** Sends a checked lock plan (approve + create agreement), seals the terms to the worker and records the lock. */
   async lock(plan: LockPlan): Promise<PublicTask> {
-    const key = await this.sealingKey();
+    const keys = await this.sealingKeys();
     const detail = await this.task(plan.taskId);
-    const own = detail.boxes.terms?.find((box) => box.to === key.publicKey);
+    const own = detail.boxes.terms?.find((box) => box.to === keys.v2.keyId) ?? detail.boxes.terms?.find((box) => box.to === keys.v1.publicKey);
     if (!own) throw new EnclausError(403, "your own sealed copy of the terms was not found");
-    const text = await openText(own, key.privateKey, `task-terms:${plan.taskId}`);
+    const text = await openAnyText(own, keys, `task-terms:${plan.taskId}`);
     let lockTx: Hex | undefined;
     for (const step of plan.steps) lockTx = await this.send(step);
-    const workerTerms = await seal(text, plan.workerKey, `task-terms:${plan.taskId}`);
+    const workerTerms = await sealTo(text, plan.workerKeyV2 ?? plan.workerKey, `task-terms:${plan.taskId}`);
     for (let i = 0; i < 30; i++) {
       try {
         return (await this.api<{ task: PublicTask }>(`/api/tasks/${encodeURIComponent(plan.taskId)}/lock/confirm`, { txHash: lockTx, workerTerms })).task;

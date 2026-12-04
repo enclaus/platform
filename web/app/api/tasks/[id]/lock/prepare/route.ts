@@ -28,5 +28,7 @@ export const POST = route(async (_request: Request, { params }: { params: Promis
     expiresAt: prepared.expiresAt.toString(),
     payee: task.worker,
     workerKey: task.worker_key,
+    /** Format v2 (X-Wing) key when the worker gave one: current clients seal the terms to this one. */
+    workerKeyV2: task.worker_key_v2,
   });
 });

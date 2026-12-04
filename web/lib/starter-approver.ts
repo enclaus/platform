@@ -12,7 +12,7 @@
 
 import { type Address, type Hex, createPublicClient, createWalletClient, defineChain, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { boxHash, openText, seal, sealingKeyFromSignature, sealingKeyMessage } from "@enclaus/core";
+import { boxHashAny, openAnyText, sealTo, sealingKeyFromSignature, sealingKeyMessage, sealingKeyV2FromSignature } from "@enclaus/core";
 import { createdAgreementFromReceipt, prepareAgreement, verifyCreatedAgreement } from "@enclaus/escrow";
 import { type Db, addBox, applyEvent, boxesOf } from "./db";
 import { type Env, currentAttestation } from "./enclave";
@@ -25,6 +25,7 @@ interface Requested {
   id: string;
   worker: string;
   worker_key: string;
+  worker_key_v2: string | null;
   bounty_usdg: string;
   commitment: string;
   deadline_hours: number;
@@ -53,7 +54,7 @@ export async function approveStarterTasks(env: Env, db: Db): Promise<string> {
 
   const rows = (
     await db
-      .prepare("SELECT id, worker, worker_key, bounty_usdg, commitment, deadline_hours FROM tasks WHERE lower(requester) = ? AND state = 'requested' AND worker IS NOT NULL AND worker_key IS NOT NULL ORDER BY updated_at")
+      .prepare("SELECT id, worker, worker_key, worker_key_v2, bounty_usdg, commitment, deadline_hours FROM tasks WHERE lower(requester) = ? AND state = 'requested' AND worker IS NOT NULL AND worker_key IS NOT NULL ORDER BY updated_at")
       .bind(account.address.toLowerCase())
       .all<Requested>()
   ).results;
@@ -91,12 +92,15 @@ export async function approveStarterTasks(env: Env, db: Db): Promise<string> {
   verifyCreatedAgreement(created, { payer: account.address, payee: task.worker as Address, amountUsdg: task.bounty_usdg, commitment: task.commitment as Hex });
 
   // Seal the terms to the worker: open our own copy with the wallet's sealing key.
-  const sealing = await sealingKeyFromSignature(await account.signMessage({ message: sealingKeyMessage(account.address) }));
-  const own = (await boxesOf(db, task.id, "terms", sealing.publicKey))[0];
+  // The copy is format v1 or v2, depending on which SDK posted the task; the same signature gives both keys.
+  const signature = await account.signMessage({ message: sealingKeyMessage(account.address) });
+  const keys = { v1: await sealingKeyFromSignature(signature), v2: await sealingKeyV2FromSignature(signature) };
+  const own = (await boxesOf(db, task.id, "terms", keys.v2.keyId))[0] ?? (await boxesOf(db, task.id, "terms", keys.v1.publicKey))[0];
   if (!own) return `task ${task.id}: locked in ${lockTx}, but our sealed copy of the terms was not found`;
-  const terms = await openText(JSON.parse(own.body), sealing.privateKey, `task-terms:${task.id}`);
-  const forWorker = await seal(terms, task.worker_key, `task-terms:${task.id}`);
-  await addBox(db, { id: await boxHash(forWorker), task_id: task.id, kind: "terms", attempt: null, recipient: forWorker.to, body: JSON.stringify(forWorker) });
+  const terms = await openAnyText(JSON.parse(own.body), keys, `task-terms:${task.id}`);
+  // Sealed in the format of the key the worker gave (v2 for current clients).
+  const forWorker = await sealTo(terms, task.worker_key_v2 ?? task.worker_key, `task-terms:${task.id}`);
+  await addBox(db, { id: await boxHashAny(forWorker), task_id: task.id, kind: "terms", attempt: null, recipient: forWorker.to, body: JSON.stringify(forWorker) });
   await applyEvent(db, task.id, "lock", { agreement_id: created.id.toString(), agreement_expires_at: Number(created.expiry), agreement_contract: created.contract, lock_tx: lockTx.toLowerCase() });
   await setState(db, guard, `${lockTx}|done`);
   return `task ${task.id}: locked ${task.bounty_usdg} USDG for ${task.worker} (${lockTx})`;

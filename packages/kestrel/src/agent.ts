@@ -14,7 +14,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Address, PrivateKeyAccount } from "viem";
-import { type KeyPair, type SealedBox, type TaskTerms, openText, seal, sealingKeyFromSignature, sealingKeyMessage, signInMessage } from "@enclaus/core";
+import { type AnySealedBox, type KeyPair, type TaskTerms, type XWingKeyPair, openAnyText, sealTo, sealingKeyFromSignature, sealingKeyMessage, sealingKeyV2FromSignature, signInMessage } from "@enclaus/core";
+
+type SealingKeys = { v1: KeyPair; v2: XWingKeyPair };
 import { type SearchInput, type SearchResult, searchExploit } from "./search.ts";
 
 export interface PublicTask {
@@ -61,7 +63,7 @@ export class KestrelAgent {
   private fetchImpl: typeof fetch;
   private search: (input: SearchInput) => Promise<SearchResult>;
   private cookie: string | null = null;
-  private key: KeyPair | null = null;
+  private keys: SealingKeys | null = null;
   state: AgentState;
 
   constructor(options: AgentOptions) {
@@ -87,8 +89,16 @@ export class KestrelAgent {
 
   /** The sealing key: same derivation as the browser, so the wallet's owner can open the same boxes there. */
   async sealingKey(): Promise<KeyPair> {
-    this.key ??= await sealingKeyFromSignature(await this.options.account.signMessage({ message: sealingKeyMessage(this.address) }));
-    return this.key;
+    return (await this.sealingKeys()).v1;
+  }
+
+  /** Both sealing keys from the one signature: v1 (X25519) and v2 (X-Wing, hybrid post-quantum). */
+  async sealingKeys(): Promise<SealingKeys> {
+    if (!this.keys) {
+      const signature = await this.options.account.signMessage({ message: sealingKeyMessage(this.address) });
+      this.keys = { v1: await sealingKeyFromSignature(signature), v2: await sealingKeyV2FromSignature(signature) };
+    }
+    return this.keys;
   }
 
   private async signIn() {
@@ -137,7 +147,7 @@ export class KestrelAgent {
       done.push(line);
       this.log(line);
     };
-    const key = await this.sealingKey();
+    const key = await this.sealingKeys();
     const mine = (await this.api<{ tasks: PublicTask[] }>("/api/tasks?view=work")).tasks;
 
     for (const task of mine) {
@@ -156,7 +166,7 @@ export class KestrelAgent {
         if (free <= 0) break;
         if (task.requester.toLowerCase() === this.address.toLowerCase() || this.state.requested.includes(task.id)) continue;
         try {
-          await this.api(`/api/tasks/${task.id}/request`, { workerKey: key.publicKey });
+          await this.api(`/api/tasks/${task.id}/request`, { workerKey: key.v1.publicKey, workerKeyV2: key.v2.publicKey });
           note(`${task.id}: requested (${task.bountyUsdg} USDG, "${task.summary}")`);
           free--;
         } catch (error) {
@@ -169,21 +179,21 @@ export class KestrelAgent {
     return done;
   }
 
-  private async work(task: PublicTask, key: KeyPair, note: (line: string) => void) {
+  private async work(task: PublicTask, key: SealingKeys, note: (line: string) => void) {
     const attempt = task.attemptsUsed + 1;
     if (this.state.gaveUp[task.id] || this.state.submitted[`${task.id}:${attempt}`]) return;
-    const detail = await this.api<{ boxes: { terms?: SealedBox[] } }>(`/api/tasks/${task.id}`);
-    const box = detail.boxes.terms?.find((b) => b.to === key.publicKey);
+    const detail = await this.api<{ boxes: { terms?: AnySealedBox[] } }>(`/api/tasks/${task.id}`);
+    const box = detail.boxes.terms?.find((b) => b.to === key.v2.keyId) ?? detail.boxes.terms?.find((b) => b.to === key.v1.publicKey);
     if (!box) return this.giveUp(task.id, "no terms sealed to this agent's key", note);
-    const terms = JSON.parse(await openText(box, key.privateKey, `task-terms:${task.id}`)) as TaskTerms;
+    const terms = JSON.parse(await openAnyText(box, key, `task-terms:${task.id}`)) as TaskTerms;
     if (terms.target.kind !== "source") return this.giveUp(task.id, "deployed-contract targets are not supported by Kestrel v0", note);
 
     note(`${task.id}: searching (attempt ${attempt} of ${task.maxAttempts})`);
     const result = await this.search({ source: terms.target.source, scenarioEth: terms.target.scenarioEth, condition: terms.condition, maxCandidates: this.options.maxCandidates });
     if (!result.found) return this.giveUp(task.id, `no exploit found after ${result.tried} candidates: ${result.reason}`, note);
 
-    const arbiter = await this.api<{ sealingPublicKey: string }>("/api/arbiter");
-    const exploit = await seal(result.exploitSource!, arbiter.sealingPublicKey, `exploit:${task.id}:${attempt}`);
+    const arbiter = await this.api<{ sealingPublicKey: string; sealingPublicKeyV2?: string | null }>("/api/arbiter");
+    const exploit = await sealTo(result.exploitSource!, arbiter.sealingPublicKeyV2 ?? arbiter.sealingPublicKey, `exploit:${task.id}:${attempt}`);
     let submitted: { verdict: { outcome: string }; pending?: string };
     try {
       submitted = await this.api(`/api/tasks/${task.id}/submit`, { exploit });

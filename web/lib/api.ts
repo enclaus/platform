@@ -3,7 +3,7 @@
 
 import { NextResponse } from "next/server";
 import { type Address, isAddressEqual } from "viem";
-import { IllegalTransitionError, type SealedBox, boxHash } from "@enclaus/core";
+import { type AnySealedBox, IllegalTransitionError, boxHashAny, recipientIdOf, sealingKeyVersion } from "@enclaus/core";
 import { EscrowError } from "@enclaus/escrow";
 import { ConflictError, type TaskRow } from "./db";
 import { checkAccess } from "./access";
@@ -82,15 +82,35 @@ export async function arbiterAttestation(): Promise<Attestation> {
   }
 }
 
-/** Checks a sealed box's shape and recipient, and returns its hash (the id it is stored under). */
-export async function checkBox(box: unknown, recipient: string, label: string): Promise<{ box: SealedBox; id: string }> {
-  const b = box as SealedBox;
+/**
+ * Checks a sealed box's shape and recipient, and returns its hash (the id it is stored under).
+ * Accepts format v1 (X25519) and v2 (X-Wing). `recipients` are the public keys that may open it
+ * (e.g. the arbiter's v1 and v2 keys); a v2 box names its recipient by key id, so it matches the
+ * key id of a v2 key in the list.
+ */
+export async function checkBox(box: unknown, recipients: string | (string | null | undefined)[], label: string): Promise<{ box: AnySealedBox; id: string }> {
+  const { box: b, id } = await checkBoxShape(box, label);
+  const keys = (Array.isArray(recipients) ? recipients : [recipients]).filter((key): key is string => typeof key === "string" && key.length > 0);
+  const allowed = await Promise.all(keys.filter((key) => sealingKeyVersion(key) === b.v).map((key) => recipientIdOf(key)));
+  if (!allowed.includes(b.to)) throw new ApiError(400, `${label} is not sealed to the right key`);
+  return { box: b, id };
+}
+
+/** Checks only a sealed box's shape (either format) and returns its hash; for boxes whose recipient the server does not know. */
+export async function checkBoxShape(box: unknown, label: string): Promise<{ box: AnySealedBox; id: string }> {
+  const b = box as AnySealedBox;
   const hex = (value: unknown, bytes?: number) => typeof value === "string" && /^[0-9a-f]+$/.test(value) && (bytes === undefined || value.length === bytes * 2);
-  if (!b || b.v !== 1 || b.alg !== "X25519-HKDF-SHA256-AES256GCM" || !hex(b.to, 32) || !hex(b.epk, 32) || !hex(b.nonce, 12) || !hex(b.ct) || b.ct.length > 1_000_000) {
+  const v1 = b?.v === 1 && b.alg === "X25519-HKDF-SHA256-AES256GCM" && hex(b.epk, 32);
+  const v2 = b?.v === 2 && b.alg === "XWING-HKDF-SHA256-AES256GCM" && hex(b.kem, 1120);
+  if (!b || !(v1 || v2) || !hex(b.to, 32) || !hex(b.nonce, 12) || !hex(b.ct) || b.ct.length > 1_000_000) {
     throw new ApiError(400, `${label} is not a valid sealed box`);
   }
-  if (b.to !== recipient.toLowerCase()) throw new ApiError(400, `${label} is not sealed to the right key`);
-  return { box: b, id: await boxHash(b) };
+  return { box: b, id: await boxHashAny(b) };
+}
+
+/** A sealing public key of either format (32-byte X25519 or 1216-byte X-Wing, lowercase hex), or false. */
+export function isSealingKey(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]+$/.test(value) && sealingKeyVersion(value) !== null;
 }
 
 export function isWallet(a: string | null, b: Address): boolean {
@@ -119,6 +139,8 @@ export function publicTask(task: TaskRow) {
     releaseTx: task.release_tx,
     refundTx: task.refund_tx,
     wonAt: task.won_at,
+    /** Contests: whole tokens a wallet must hold to submit, or null when every wallet may. */
+    holderMin: task.holder_min,
     createdAt: task.created_at,
     updatedAt: task.updated_at,
   };

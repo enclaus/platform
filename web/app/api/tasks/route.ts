@@ -4,11 +4,13 @@
 import { NextResponse } from "next/server";
 import { amountUnits } from "@enclaus/escrow";
 import { checkPostLimits } from "@/lib/limits";
-import { ApiError, arbiterAttestation, checkBox, publicTask, readJson, requireWallet, route } from "@/lib/api";
+import { ApiError, arbiterAttestation, checkBox, isSealingKey, publicTask, readJson, requireWallet, route } from "@/lib/api";
 import { addBox, applyEvent, createTask, tasksForWorker, tasksOf } from "@/lib/db";
 import { openTasksFor } from "@/lib/first-look";
 import { currentWallet } from "@/lib/session";
 import { contestTermsJson } from "@/lib/contest";
+import { parseHolderMin } from "@/lib/contest-gate";
+import { tokenAddress } from "@/lib/token";
 import { starterWallet } from "@/lib/first-look";
 import { isAddressEqual } from "viem";
 import { database } from "@/lib/env";
@@ -41,6 +43,8 @@ interface CreateBody {
   kind?: string;
   /** Contests only: the same terms in the clear, checked against the commitment. */
   publicTerms?: unknown;
+  /** Contests only: whole tokens a wallet must hold to submit (a holder-only contest). Omit for every wallet. */
+  holderMin?: unknown;
 }
 
 export const POST = route(async (request: Request) => {
@@ -53,27 +57,31 @@ export const POST = route(async (request: Request) => {
   if (!Number.isInteger(body.deadlineHours) || body.deadlineHours < 24 || body.deadlineHours > 720) throw new ApiError(400, "deadlineHours must be 24 to 720");
   const summary = String(body.summary ?? "").trim();
   if (summary.length < 3 || summary.length > 280 || /[<>]/.test(summary)) throw new ApiError(400, "summary must be 3 to 280 characters, no < or >");
-  if (!/^[0-9a-f]{64}$/.test(body.requesterKey ?? "")) throw new ApiError(400, "requesterKey must be a 32-byte hex key");
+  if (!isSealingKey(body.requesterKey)) throw new ApiError(400, "requesterKey must be a sealing public key (32-byte X25519 or 1216-byte X-Wing, lowercase hex)");
   const kind = body.kind ?? "exclusive";
   if (kind !== "exclusive" && kind !== "contest") throw new ApiError(400, "kind must be exclusive or contest");
   let publicTerms: string | undefined;
+  let holderMin: string | undefined;
   if (kind === "contest") {
     // v1: the payout runs from the cron with the starter wallet's key, so only that wallet may post contests.
     const starter = starterWallet();
     if (!starter || !isAddressEqual(starter, requester)) throw new ApiError(403, "open contests can only be posted by the Enclaus starter wallet for now");
     publicTerms = contestTermsJson(body.publicTerms, { id: body.id, commitment: body.commitment, bountyUsdg: String(body.bountyUsdg) });
-  } else if (body.publicTerms !== undefined) {
-    throw new ApiError(400, "publicTerms is only for contests; exclusive terms stay sealed");
+    holderMin = parseHolderMin(body.holderMin);
+    // A holder-only contest cannot be checked without the token: refuse to post one the server could not enforce.
+    if (holderMin && !tokenAddress()) throw new ApiError(409, "the token address is not set on this server, so a holder-only contest cannot be posted yet");
+  } else if (body.publicTerms !== undefined || body.holderMin !== undefined) {
+    throw new ApiError(400, "publicTerms and holderMin are only for contests; exclusive terms stay sealed");
   }
 
   // Limits last, so a malformed request is not counted against the wallet.
   await checkPostLimits(database(), requester);
   const arbiter = await arbiterAttestation();
-  const arbiterBox = await checkBox(body.terms?.arbiter, arbiter.sealingPublicKey, "terms for the arbiter");
+  const arbiterBox = await checkBox(body.terms?.arbiter, [arbiter.sealingPublicKey, arbiter.sealingPublicKeyV2], "terms for the arbiter");
   const requesterBox = await checkBox(body.terms?.requester, body.requesterKey, "terms for the requester");
 
   const db = database();
-  await createTask(db, { id: body.id, requester, bountyUsdg: String(body.bountyUsdg), maxAttempts: body.maxAttempts, commitment: body.commitment, publicSummary: summary, deadlineHours: body.deadlineHours, kind, publicTerms });
+  await createTask(db, { id: body.id, requester, bountyUsdg: String(body.bountyUsdg), maxAttempts: body.maxAttempts, commitment: body.commitment, publicSummary: summary, deadlineHours: body.deadlineHours, kind, publicTerms, holderMin });
   await addBox(db, { id: arbiterBox.id, task_id: body.id, kind: "terms", attempt: null, recipient: arbiterBox.box.to, body: JSON.stringify(arbiterBox.box) });
   await addBox(db, { id: requesterBox.id, task_id: body.id, kind: "terms", attempt: null, recipient: requesterBox.box.to, body: JSON.stringify(requesterBox.box) });
   const task = await applyEvent(db, body.id, "publish");

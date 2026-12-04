@@ -5,14 +5,14 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { Address } from "viem";
-import { seal } from "@enclaus/core";
+import { sealTo } from "@enclaus/core";
 import { ApiCallError, callApi } from "@/lib/client/api";
 import { errorText } from "@/lib/client/wallet";
 import { type PublicTask, shortAddress, usdg } from "@/lib/task-view";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function ContestActions({ task, isRequester, wallet }: { task: PublicTask; isRequester: boolean; wallet: Address | null }) {
+export function ContestActions({ task, isRequester, wallet, buyUrl }: { task: PublicTask; isRequester: boolean; wallet: Address | null; buyUrl?: string | null }) {
   const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -37,14 +37,14 @@ export function ContestActions({ task, isRequester, wallet }: { task: PublicTask
   const submit = () =>
     run("Sealing your exploit", async () => {
       if (!exploit.includes("contract Exploit")) throw new Error("The source must define contract Exploit with function run(address target).");
-      const arbiter = await callApi<{ sealingPublicKey: string }>("/api/arbiter");
+      const arbiter = await callApi<{ sealingPublicKey: string; sealingPublicKeyV2?: string | null }>("/api/arbiter");
       // Another wallet may be checked right now, or take the next attempt number first: re-read and
       // seal again, for up to two minutes. Nothing is used while waiting.
       for (let tries = 0; tries < 24; tries++) {
         const { task: current } = await callApi<{ task: PublicTask }>(`/api/tasks/${task.id}`);
         if (current.state === "open") {
           const attempt = current.attemptsUsed + 1;
-          const box = await seal(exploit, arbiter.sealingPublicKey, `exploit:${task.id}:${attempt}`);
+          const box = await sealTo(exploit, arbiter.sealingPublicKeyV2 ?? arbiter.sealingPublicKey, `exploit:${task.id}:${attempt}`);
           setBusy("The arbiter is checking your entry (two runs)");
           try {
             const result = await callApi<{ verdict: { outcome: string }; task: PublicTask; pending?: string }>(`/api/tasks/${task.id}/submit`, { exploit: box, attempt });
@@ -77,7 +77,7 @@ export function ContestActions({ task, isRequester, wallet }: { task: PublicTask
   } else if (task.state === "cancelled") {
     actions = <p className="hint">This contest was cancelled.</p>;
   } else if (!wallet) {
-    actions = <p className="hint">Sign in with your wallet (sidebar) to enter. No request or approval: every wallet can submit.</p>;
+    actions = <p className="hint">Sign in with your wallet (sidebar) to enter. No request or approval: {task.holderMin ? "any wallet holding the token minimum can submit." : "every wallet can submit."}</p>;
   } else if (isRequester) {
     actions = (
       <>
@@ -88,6 +88,7 @@ export function ContestActions({ task, isRequester, wallet }: { task: PublicTask
   } else if (open) {
     actions = (
       <>
+        {task.holderMin ? <p className="hint">Holders only: the wallet you sign in with must hold at least {task.holderMin} tokens when you submit. Everyone can read the code on this page.{buyUrl ? <>{" "}<a className="tx-link" href={buyUrl} target="_blank" rel="noopener noreferrer">Get the token</a>.</> : null}</p> : null}
         <p className="hint">Read the contract and condition on this page, then submit an Exploit contract. It is sealed to the arbiter in your browser; nobody else sees it. Up to 5 entries a day per wallet.</p>
         <div className="field">
           <label htmlFor="exploit">Exploit.sol</label>
