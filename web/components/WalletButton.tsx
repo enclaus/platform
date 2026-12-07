@@ -15,7 +15,7 @@ declare global {
 const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
 /** `inline`: only the sign-in button (and its error), for prompts inside a page. */
-export function WalletButton({ address, inline = false }: { address: Address | null; inline?: boolean }) {
+export function WalletButton({ address, inline = false, onSignedIn }: { address: Address | null; inline?: boolean; onSignedIn?: () => void }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,6 +35,7 @@ export function WalletButton({ address, inline = false }: { address: Address | n
       const signature = await wallet.signMessage({ account, message });
       const response = await fetch("/api/auth/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message, signature }) });
       if (!response.ok) throw new Error((await response.json()).error ?? "sign-in failed");
+      onSignedIn?.();
       router.refresh();
     } catch (caught) {
       const text = caught instanceof Error ? caught.message : String(caught);

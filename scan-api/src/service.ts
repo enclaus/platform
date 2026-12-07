@@ -220,6 +220,7 @@ export function createScanService(options: ServiceOptions): Server {
       scenarioEth: prepared.scenarioEth,
       condition: prepared.conditions[0],
       conditions: prepared.conditions,
+      guessed: prepared.guessed,
       maxCandidates,
       timeBudgetMs,
     });

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BrowserVerifyPanel } from "@/components/BrowserVerify";
 import { PageHead } from "@/components/PageHead";
 import { xwingKeyId } from "@enclaus/core";
 import { type Attestation, arbiterAttestation } from "@/lib/api";
@@ -45,6 +46,7 @@ export default async function ArbiterPage() {
           <p className="hint">{error ?? "The arbiter could not be checked right now."} Nothing is sealed to an arbiter whose attestation does not verify.</p>
         )}
       </section>
+      <BrowserVerifyPanel />
       <section className="block">
         <div className="block__head"><h2>Check it yourself</h2></div>
         <p className="hint">

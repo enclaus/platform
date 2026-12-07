@@ -25,6 +25,8 @@ export interface Prepared {
   source: string;
   scenarioEth: string;
   conditions: Condition[];
+  /** The conditions above that the caller did not ask for. Kestrel holds these to a stricter test (no payment). */
+  guessed?: Condition[];
   /** Plain-words notes on what was added, returned to the caller. */
   notes: string[];
   /** Other ways to set the contract up, tried in order when this one cannot be deployed (after payment, so the caller still gets an answer). */
@@ -302,7 +304,9 @@ export async function prepareScan(request: { source: string; scenarioEth?: strin
     notes.push(`No ETH was given for the scenario, so it started with ${DEFAULT_SCENARIO_ETH} ETH (other users' funds to protect).`);
   }
   const conditions = likelyConditions(request.condition ?? null, contracts);
+  const asked = request.condition ? JSON.stringify(request.condition) : null;
+  const guessed = conditions.filter((c) => JSON.stringify(c) !== asked);
   if (conditions.length > 1) notes.push(`Checked ${conditions.length} ways the contract could be broken, starting with the one asked for.`);
-  const fallbacks = fallbackSources.map((f) => ({ source: f.source, scenarioEth, conditions, notes: [f.note, ...notes.filter((n) => !n.startsWith("Your Scenario"))], ...(f.ownSetup ? { ownSetup: true } : {}) }));
-  return { source, scenarioEth, conditions, notes, ...(fallbacks.length ? { fallbacks } : {}) };
+  const fallbacks = fallbackSources.map((f) => ({ source: f.source, scenarioEth, conditions, guessed, notes: [f.note, ...notes.filter((n) => !n.startsWith("Your Scenario"))], ...(f.ownSetup ? { ownSetup: true } : {}) }));
+  return { source, scenarioEth, conditions, guessed, notes, ...(fallbacks.length ? { fallbacks } : {}) };
 }

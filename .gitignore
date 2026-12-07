@@ -51,3 +51,5 @@ arbiter/phala/.enclave.env
 # Reputation writer wallet key (Cloudflare secret REPUTATION_WRITER_KEY; never committed)
 .reputation-writer-key
 starter-tasks/.posted.json
+
+web/.vendor-dev/

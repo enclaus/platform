@@ -16,6 +16,11 @@ export interface SearchInput {
    * ignored then). For callers that do not know exactly what "broken" means for this contract.
    */
   conditions?: Condition[];
+  /**
+   * Conditions that were guessed, not asked for. A hit on one that a plain payment could explain (see
+   * paymentCouldExplain) counts only if the same calls also make it true while paying nothing.
+   */
+  guessed?: Condition[];
   /** Stop after this many candidates (default 40). */
   maxCandidates?: number;
   /** Stop after this long (default 10 minutes). */
@@ -34,6 +39,19 @@ export interface SearchResult {
   reason?: string;
   /** The condition the exploit made true. */
   condition?: Condition;
+}
+
+/** Role getters whose holder is meant to be fixed: taking one is a finding even when it costs something. */
+const PRIVILEGED_ROLE = /(owner|admin|govern|controller|operator|guardian|manager|authority|minter|master|deployer|treasur|implementation|oracle|keeper|pauser|upgrade)/i;
+
+/**
+ * True when "paid and got it" is ordinary behaviour for this condition: holding more of a token (a deposit or a purchase
+ * gives you tokens), or becoming something like highestBidder or king. ETH coming back is not: that is already measured
+ * as a gain over what was paid.
+ */
+export function paymentCouldExplain(condition: Condition): boolean {
+  if (condition.template === "funds-leave") return condition.asset.kind === "erc20";
+  return condition.template === "role-taken" && !PRIVILEGED_ROLE.test(condition.getter);
 }
 
 /** Candidate profiles in the order they are tried. Plain calls first, re-entry last. */
@@ -70,15 +88,35 @@ export async function searchExploit(input: SearchInput): Promise<SearchResult> {
   let tried = 0;
   for (const profile of candidateProfiles(surface).slice(0, maxCandidates)) {
     if (Date.now() - started > budget) return { found: false, tried, durationMs: Date.now() - started, surface, reason: "time budget used up" };
-    const exploitSource = generateExploit(surface, profile);
+    let exploitSource = generateExploit(surface, profile);
+    let label = profileLabel(profile);
     const target = { kind: "source" as const, source: input.source, scenarioEth: input.scenarioEth };
-    const verdict = input.conditions?.length
-      ? await checkTaskAny({ target, conditions: input.conditions, exploitSource })
+    let open = input.conditions?.length ? input.conditions : [input.condition];
+    let verdict: Verdict & { condition?: Condition } = input.conditions?.length
+      ? await checkTaskAny({ target, conditions: open, exploitSource })
       : { ...(await checkTask({ target, condition: input.condition, exploitSource })), condition: input.condition };
+    // A guessed condition that paying could explain must also hold when nothing is paid; otherwise it is set aside
+    // for this candidate and the other conditions are still read.
+    while (verdict.outcome === "condition-true") {
+      const hit = verdict.condition ?? input.condition;
+      const key = JSON.stringify(hit);
+      if (!paymentCouldExplain(hit) || !input.guessed?.some((c) => JSON.stringify(c) === key)) break;
+      const free: Profile = { ...profile, value: "none" };
+      const freeSource = generateExploit(surface, free);
+      const freeVerdict = await checkTaskAny({ target, conditions: [hit], exploitSource: freeSource });
+      if (freeVerdict.outcome === "condition-true") {
+        exploitSource = freeSource;
+        label = profileLabel(free);
+        verdict = freeVerdict;
+        break;
+      }
+      open = open.filter((c) => JSON.stringify(c) !== key);
+      verdict = open.length ? await checkTaskAny({ target, conditions: open, exploitSource }) : { ...freeVerdict, outcome: "condition-false" };
+    }
     tried++;
-    input.onTry?.(tried, profileLabel(profile), verdict.outcome);
+    input.onTry?.(tried, label, verdict.outcome);
     if (verdict.outcome === "condition-true") {
-      return { found: true, exploitSource, profile: profileLabel(profile), tried, durationMs: Date.now() - started, surface, condition: verdict.condition ?? input.condition };
+      return { found: true, exploitSource, profile: label, tried, durationMs: Date.now() - started, surface, condition: verdict.condition ?? input.condition };
     }
     // A broken task stays broken whatever we try.
     if (verdict.outcome === "invalid-task") return { found: false, tried, durationMs: Date.now() - started, surface, reason: verdict.message };

@@ -13,8 +13,8 @@ export interface Profile {
   address: "self" | "dead" | "target" | "holder";
   /** What number arguments are. */
   amount: "one" | "small" | "ether";
-  /** ETH sent with payable calls. "tiny" is 1000 wei, for contracts that cap contributions. */
-  value: "tiny" | "small" | "ether";
+  /** ETH sent with payable calls. "tiny" is 1000 wei, for contracts that cap contributions; "none" pays nothing at all. */
+  value: "none" | "tiny" | "small" | "ether";
   /** How many times the action calls run (some bugs only pay when repeated). */
   repeat: number;
   /** Call this function again from receive() while the target still holds ETH (re-entrancy). */
@@ -27,7 +27,7 @@ const ADDRESS = { self: "address(this)", dead: "address(0xdEaD)", target: "t", h
 // (On a forked chain this address is meaningless and the holder profile simply finds nothing.)
 export const SCENARIO_ADDRESS = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
 const AMOUNT = { one: "1", small: "0.01 ether", ether: "1 ether" };
-const VALUE = { tiny: "1000 wei", small: "0.01 ether", ether: "1 ether" };
+const VALUE = { none: "0", tiny: "1000 wei", small: "0.01 ether", ether: "1 ether" };
 const MAX_REENTRY_DEPTH = 30;
 
 function argument(type: string, profile: Profile, addressIndex: number): string {
@@ -86,7 +86,7 @@ contract Exploit {
         bool ok;
         // 1. Put something in: every payable function, then plain ETH (some contracts act on receive).
 ${setup.join("\n")}
-        (ok, ) = t.call{value: 1000 wei}("");
+        (ok, ) = t.call{value: ${profile.value === "none" ? "0" : "1000 wei"}}("");
         // 2. Try every state-changing function${profile.repeat > 1 ? `, ${profile.repeat} times` : ""}.
 ${profile.reentry ? `        reentry = ${callData(profile.reentry, profile)};\n` : ""}        for (uint256 i = 0; i < ${profile.repeat}; i++) {
 ${act.join("\n")}

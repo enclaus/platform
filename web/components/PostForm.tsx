@@ -5,11 +5,13 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import type { Address } from "viem";
-import { type Condition, type TaskTerms, commitmentOfTerms, randomSalt, sealTo, validateTerms } from "@enclaus/core";
+import { type ArbiterAttestationDoc, type Condition, type TaskTerms, commitmentOfTerms, randomSalt, sealTo, validateTerms } from "@enclaus/core";
 import { callApi } from "@/lib/client/api";
 import { sealingPlan, unlockKey } from "@/lib/client/keys";
 import { errorText } from "@/lib/client/wallet";
+import { type PrefillFrom, takePrefill, withScenarioStarter } from "@/lib/task-prefill";
 import { usdg } from "@/lib/task-view";
+import { BrowserCheckLine, useBrowserVerify } from "./BrowserVerify";
 import { Select } from "./Select";
 
 type Template = Condition["template"];
@@ -54,9 +56,28 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
 
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Set when the contract came from the pre-check or the chat (lib/task-prefill.ts): it never left this tab.
+  const [handoff, setHandoff] = useState<PrefillFrom | null>(null);
 
   useEffect(() => {
     callApi<Arbiter>("/api/arbiter").then(setArbiter, (caught) => setArbiterError(errorText(caught)));
+  }, []);
+
+  // The same attestation, checked again here in the browser (lib/browser-verify.ts). The API's answer carries the whole
+  // document; the keys this form seals to are the ones the check proves.
+  const browser = useBrowserVerify(arbiter as unknown as ArbiterAttestationDoc | null, true);
+
+  useEffect(() => {
+    let prefill = null;
+    try {
+      prefill = takePrefill(window.sessionStorage);
+    } catch {
+      // storage blocked: nothing to hand over
+    }
+    if (!prefill) return;
+    const incoming = withScenarioStarter(prefill.source);
+    setSource((current) => current || incoming);
+    setHandoff(prefill.from);
   }, []);
 
   const condition: Condition = useMemo(() => {
@@ -73,6 +94,12 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
     setError(null);
     if (!wallet) return setError("Sign in with your wallet first (bottom of the sidebar).");
     if (!arbiter) return setError("The arbiter's key is not loaded yet.");
+    // A check that ran and failed is evidence against the enclave: seal nothing. One that could not run (GitHub or the
+    // collateral host unreachable) is not, and our own server's check still stands.
+    if (arbiter.mode === "TDX") {
+      const verdict = await browser.run();
+      if (verdict.state === "failed") return setError(`Your browser could not verify the enclave, so nothing was sealed: ${verdict.why}`);
+    }
     if (!bountyOk) return setError(`The bounty must be more than 0 and at most ${MAX_BOUNTY} USDG, with up to 6 decimals.`);
     // A task nobody can solve would lock the bounty until the deadline: refuse the clear case.
     if (template === "funds-leave" && assetKind === "eth" && !(Number(scenarioEth) > 0)) {
@@ -141,6 +168,11 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
           <div className="fields">
             <div className="field field--wide">
               <label htmlFor="source">Solidity source</label>
+              {handoff ? (
+                <p className="hint" role="status">
+                  Filled in from the {handoff === "chat" ? "private chat" : "pre-check"}. The contract stayed in this browser. The Scenario at the bottom is a starting point: add the constructor arguments and any set-up before you seal.
+                </p>
+              ) : null}
               <textarea id="source" className="code" value={source} onChange={(e) => setSource(e.target.value)} rows={12} spellCheck={false} required
                 placeholder={"// One file. It must contain contract Scenario with function target() returning the contract to attack.\npragma solidity 0.8.24;\n\ncontract Scenario { ... }"} />
             </div>
@@ -187,6 +219,13 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
                     <label htmlFor="token">Token address</label>
                     <input id="token" className="mono" value={tokenAddress} onChange={(e) => setTokenAddress(e.target.value)} placeholder="0x…" spellCheck={false} />
                   </div>
+                ) : null}
+                {assetKind === "erc20" ? (
+                  <p className="hint field--wide" role="note">
+                    <strong>Check this first.</strong> The arbiter only sees that the attacker ends with more of this token, not how.
+                    If your Scenario lets anyone buy it, deposit for it or claim it for free, a worker can be paid without finding
+                    a bug. In that case use ETH or an invariant.
+                  </p>
                 ) : null}
               </>
             ) : null}
@@ -287,6 +326,7 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
                 <span className={arbiter.mode === "TDX" ? "status status--pass" : "status status--wait"}>{arbiter.mode === "TDX" ? "Intel TDX" : arbiter.mode}</span>
                 <span>{arbiter.mode === "SIMULATED" ? "Not running in an enclave yet. Use test contracts only." : "Enclave attestation checked before sealing."}</span>
                 <code>arbiter {arbiter.signer.slice(0, 6)}…{arbiter.signer.slice(-4)}</code>
+                <BrowserCheckLine check={browser.check} />
               </>
             ) : (
               <span className={arbiterError ? "status status--fail" : "status status--info"}>{arbiterError ?? "Loading the arbiter's key"}</span>

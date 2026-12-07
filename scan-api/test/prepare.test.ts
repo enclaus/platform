@@ -14,7 +14,7 @@ const plain = (file: string) => readFileSync(path.join(ROOT, file), "utf8").repl
 
 async function scan(source: string, condition: unknown = null, scenarioEth?: string) {
   const prepared = await prepareScan({ source, scenarioEth, condition: condition as never });
-  const result = await searchExploit({ source: prepared.source, scenarioEth: prepared.scenarioEth, condition: prepared.conditions[0], conditions: prepared.conditions, maxCandidates: 40 });
+  const result = await searchExploit({ source: prepared.source, scenarioEth: prepared.scenarioEth, condition: prepared.conditions[0], conditions: prepared.conditions, maxCandidates: 40, guessed: prepared.guessed });
   return { prepared, result };
 }
 
@@ -148,7 +148,7 @@ describe("summary on a real scan", () => {
     const source = `pragma solidity 0.8.24;
 contract Treasury { address public owner; function initialize(address o) external { owner = o; } function sweep() external { require(msg.sender == owner); payable(owner).transfer(address(this).balance); } receive() external payable {} }`;
     const prepared = await prepareScan({ source, condition: { template: "role-taken", getter: "owner()" } });
-    const result = await searchExploit({ source: prepared.source, scenarioEth: prepared.scenarioEth, condition: prepared.conditions[0], conditions: prepared.conditions, maxCandidates: 40 });
+    const result = await searchExploit({ source: prepared.source, scenarioEth: prepared.scenarioEth, condition: prepared.conditions[0], conditions: prepared.conditions, maxCandidates: 40, guessed: prepared.guessed });
     expect(result.found).toBe(true);
     expect(result.surface.filter((fn) => result.exploitSource!.includes(`"${fn.signature}"`)).map((fn) => fn.signature)).toContain("initialize(address)");
   }, 120_000);
@@ -182,7 +182,7 @@ describe("source mangled on the way (2026-12-02 Studio evaluation)", () => {
       const flat = plain(file).replace(/\r?\n/g, "");
       const prepared = await prepareScan({ source: flat });
       expect(prepared.notes.join(" ")).toContain("line breaks were lost");
-      const result = await searchExploit({ source: prepared.source, scenarioEth: prepared.scenarioEth, condition: prepared.conditions[0], conditions: prepared.conditions, maxCandidates: 40 });
+      const result = await searchExploit({ source: prepared.source, scenarioEth: prepared.scenarioEth, condition: prepared.conditions[0], conditions: prepared.conditions, maxCandidates: 40, guessed: prepared.guessed });
       expect(result.found, file).toBe(true);
     }
   }, 600_000);

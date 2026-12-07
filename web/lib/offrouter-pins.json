@@ -1,0 +1,5 @@
+{
+  "note": "sha256 of the OffRouter client files the pre-check page was built and tested against (served 2026-12-04). The files are NOT in the repo: no visible license. The loader refuses any file whose hash differs.",
+  "e2ee.js": "00ea0baaef61872723eddb27ed8857f0b5f0b3aa585e27ccaa390a4e77938421",
+  "verify.js": "5eb9a164779aa514d2777014de27dc7dbcfab0168bf2712170a713e60bccfc1c"
+}

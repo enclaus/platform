@@ -59,6 +59,8 @@ The attacker ends with more of an asset than it started with.
 | ERC-20 from a getter | The token address returned by a view on the target, for example `token()` |
 | The target itself | The target is a token: `balanceOf(attacker)` on it |
 
+> **Note** With a token, the check only sees that the attacker's balance went up, not how. If your `Scenario` lets anyone buy that token, deposit for it or claim it for free, a worker can be paid without finding a bug. In that case use ETH or an invariant.
+
 ### Role taken
 
 A view on the target that names a privileged role, for example `owner()`, returns the attacker after the exploit. It must not already point at the attacker before.

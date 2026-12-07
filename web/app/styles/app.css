@@ -390,3 +390,21 @@ table.data .tx-link:hover { text-decoration: underline; }
 table.data--static td.num { white-space: nowrap; }
 .login-bar__action { display: grid; gap: 6px; justify-items: end; }
 .login-bar__action .wallet__error { margin: 0; max-width: 320px; text-align: right; }
+
+/* ---------- Private pre-check (/app/precheck) ---------- */
+.precheck-model { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
+.precheck-tag { display: inline-flex; align-items: center; gap: var(--space-2); padding: 6px 10px; border: 1px solid var(--hairline); font: 400 11px/1 var(--font-mono); letter-spacing: 0.08em; color: var(--cream); }
+.precheck-tag--opinion { border-color: rgb(230 184 79 / 0.45); color: var(--warn); }
+.precheck-verify { display: flex; align-items: flex-start; gap: var(--space-3); margin-top: var(--space-4); padding: var(--space-3); border: 1px solid var(--hairline); font-size: 14px; line-height: 1.5; }
+.precheck-verify--ok { border-color: rgb(168 220 177 / 0.5); }
+.precheck-verify--fail { border-color: rgb(237 70 45 / 0.5); }
+.precheck-verify p { margin: 0; }
+.precheck-verify code { word-break: break-all; }
+.field label.precheck-check { display: flex; align-items: center; gap: var(--space-2); font: 400 13px/1.4 var(--font-text); letter-spacing: 0; text-transform: none; color: var(--muted); }
+.precheck-check input { flex: none; width: 16px; height: 16px; min-height: 0; padding: 0; }
+.precheck-answer { margin-top: var(--space-4); }
+.precheck-facts { margin: 0; padding-left: var(--space-5); display: grid; gap: var(--space-2); font-size: 14px; line-height: 1.5; color: var(--muted); }
+.precheck-facts strong { color: var(--cream); font-weight: 600; }
+.precheck-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.precheck-actions .button { width: auto; }
+@media (max-width: 760px) { .precheck-actions .button { width: 100%; } }

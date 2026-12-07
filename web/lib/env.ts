@@ -17,7 +17,7 @@ export function serverEnv(name: "SESSION_SECRET" | "ARBITER_URL" | "CHAIN_RPC_UR
 /** Optional settings: ARBITER_TOKEN (sent to the arbiter), ALLOWED_WALLETS (limits access when set; empty = open to every wallet), TOKEN_ADDRESS and
  *  TOKEN_ACCESS_MIN (token holders may join the pilot), TOKEN_BUY_URL (where to get the token, https only; no link is shown while unset), TOKEN_FIRST_LOOK_MIN and FIRST_LOOK_MINUTES (holders see
  *  new open tasks first), INTERNAL_WALLETS (our own test wallets, left out of public stats). Empty when unset. */
-export function optionalEnv(name: "ARBITER_TOKEN" | "ALLOWED_WALLETS" | "INTERNAL_WALLETS" | "TOKEN_ADDRESS" | "TOKEN_BUY_URL" | "TOKEN_ACCESS_MIN" | "TOKEN_FIRST_LOOK_MIN" | "FIRST_LOOK_MINUTES"): string {
+export function optionalEnv(name: "OFFROUTER_FREE_KEY" | "FREE_CHAT_DAILY_USD" | "ARBITER_TOKEN" | "ALLOWED_WALLETS" | "INTERNAL_WALLETS" | "TOKEN_ADDRESS" | "TOKEN_BUY_URL" | "TOKEN_ACCESS_MIN" | "TOKEN_FIRST_LOOK_MIN" | "FIRST_LOOK_MINUTES"): string {
   let value: unknown;
   try {
     value = (getCloudflareContext().env as Record<string, unknown>)[name];
