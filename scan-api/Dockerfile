@@ -36,9 +36,12 @@ COPY --chown=node:node scan-api/package.json scan-api/
 RUN npm ci --omit=dev --workspace @enclaus/scan-api --include-workspace-root=false --no-audit --no-fund
 
 # Download the Solidity compilers at build time, so a scan never needs the network for them.
+# 0.4.26 and 0.5.17 since 2026-12-08: old verified contracts with ^0.4.x / ^0.5.x pragmas.
 RUN mkdir -p /tmp/warm/src \
  && printf '// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\ncontract A {}\n' > /tmp/warm/src/A.sol \
  && printf '// SPDX-License-Identifier: MIT\npragma solidity 0.7.6;\ncontract B {}\n' > /tmp/warm/src/B.sol \
+ && printf 'pragma solidity 0.5.17;\ncontract C {}\n' > /tmp/warm/src/C.sol \
+ && printf 'pragma solidity 0.4.26;\ncontract D {}\n' > /tmp/warm/src/D.sol \
  && forge build --root /tmp/warm > /dev/null \
  && rm -rf /tmp/warm
 

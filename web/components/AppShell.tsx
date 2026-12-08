@@ -18,6 +18,8 @@ const NAV: NavItem[] = [
   { href: "/app/workers", label: "Workers" },
   { href: "/app/reputation", label: "Reputation" },
   { href: "/app/arbiter", label: "Arbiter" },
+  { group: "Security" },
+  { href: "/app/scan", label: "Scan a contract" },
   { group: "Private AI" },
   { href: "/app/precheck", label: "Pre-check" },
   { href: "/app/chat", label: "Private chat" },

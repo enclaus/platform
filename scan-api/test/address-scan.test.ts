@@ -1,0 +1,200 @@
+// Free scan by contract address: no wallet, no payment, capped per caller IP and in total per day.
+import type { Server } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import type { Address } from "viem";
+import type { SearchResult } from "@enclaus/kestrel";
+import { AddressLookupError, pickScannableFile } from "../src/address-lookup.ts";
+import { openFreeQuota } from "../src/free-quota.ts";
+import { createScanService } from "../src/service.ts";
+
+const PRICE = { amount: 100_000n, payTo: "0x00000000000000000000000000000000000000aa" as Address, asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168" as Address, domain: { name: "Global Dollar", version: "1" }, maxTimeoutSeconds: 120 };
+const ADDRESS = "0x1111111111111111111111111111111111111111";
+const SCENARIO = "pragma solidity 0.8.24;\ncontract Coin { mapping(address => uint256) public balanceOf; function mint(address to, uint256 amount) external { balanceOf[to] += amount; } }";
+
+type Lookup = (address: string) => Promise<{ source: string; name: string; compiler: string }>;
+
+function makeServer(opts: { lookup: Lookup; perIp?: number; total?: number; search?: () => Promise<SearchResult> }) {
+  const dir = mkdtempSync(path.join(tmpdir(), "enclaus-address-scan-"));
+  const perIp = openFreeQuota(path.join(dir, "ip.sqlite"), opts.perIp ?? 3);
+  const total = openFreeQuota(path.join(dir, "total.sqlite"), opts.total ?? 30);
+  const service = createScanService({
+    price: PRICE,
+    publicUrl: "https://kestrel.example",
+    relayer: "0x00000000000000000000000000000000000000cc",
+    now: () => 1_800_000_000n,
+    addressScans: { perIp, total, lookup: opts.lookup },
+    prepare: async (request) => ({ source: request.source, scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "erc20" } }], notes: [] }),
+    settle: async () => { throw new Error("must not be called: address scans are free"); },
+    search: opts.search ?? (async (): Promise<SearchResult> => ({ found: true, exploitSource: "contract Exploit {}", tried: 2, durationMs: 10, surface: [] })),
+  });
+  return { service, cleanup: () => { perIp.close(); total.close(); rmSync(dir, { recursive: true, force: true }); } };
+}
+
+async function listen(service: Server) {
+  await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+  const port = (service.address() as { port: number }).port;
+  return { url: `http://127.0.0.1:${port}`, close: () => new Promise<void>((resolve) => service.close(() => resolve())) };
+}
+
+describe("which verified file tree can be scanned", () => {
+  const OWN = 'pragma solidity 0.8.24;\nimport "@openzeppelin/contracts/token/ERC20/ERC20.sol";\nimport {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";\ncontract Token is ERC20 { constructor() ERC20("T", "T") {} }';
+  const oz = { content: "// OpenZeppelin" };
+
+  it("takes one own file plus OpenZeppelin files, as Sourcify stores a plain token", () => {
+    expect(pickScannableFile({ "contracts/token.sol": { content: OWN }, "@openzeppelin/contracts/token/ERC20/ERC20.sol": oz, "@openzeppelin/contracts/utils/Context.sol": oz })).toBe(OWN);
+    expect(pickScannableFile({ "src/Token.sol": { content: OWN }, "lib/openzeppelin-contracts/contracts/token/ERC20/ERC20.sol": oz })).toBe(OWN);
+    expect(pickScannableFile({ "Single.sol": { content: "pragma solidity 0.8.24; contract A {}" } })).toContain("contract A");
+  });
+
+  it("refuses two own files, and an own file that imports something other than OpenZeppelin", () => {
+    expect(() => pickScannableFile({ "a.sol": { content: OWN }, "b.sol": { content: OWN }, "@openzeppelin/contracts/x.sol": oz })).toThrow(/2 files of its own/);
+    const relative = 'pragma solidity 0.8.24;\nimport "./Lib.sol";\ncontract A {}';
+    expect(() => pickScannableFile({ "a.sol": { content: relative } })).toThrow(/imports files other than @openzeppelin/);
+    const upgradeable = 'pragma solidity 0.8.24;\nimport "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";\ncontract A {}';
+    expect(() => pickScannableFile({ "a.sol": { content: upgradeable }, "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol": oz })).toThrow(AddressLookupError);
+  });
+});
+
+describe("scan by address", () => {
+  it("fetches the verified source, scans it for free, and never calls settle", async () => {
+    const { service, cleanup } = makeServer({ lookup: async () => ({ source: SCENARIO, name: "Coin", compiler: "0.8.24" }) });
+    const { url, close } = await listen(service);
+    try {
+      const response = await fetch(`${url}/v1/scan-address/${ADDRESS}`);
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body).toMatchObject({ found: true, address: ADDRESS, contractName: "Coin", compiler: "0.8.24", payment: null });
+    } finally {
+      await close();
+      cleanup();
+    }
+  });
+
+  it("refuses a multi-file contract with 422 and the reason, not 500", async () => {
+    const { service, cleanup } = makeServer({ lookup: async () => { throw new AddressLookupError("this contract is verified across 3 files; Kestrel scans one file only for now.", "multi-file"); } });
+    const { url, close } = await listen(service);
+    try {
+      const response = await fetch(`${url}/v1/scan-address/${ADDRESS}`);
+      expect(response.status).toBe(422);
+      const body = await response.json();
+      expect(body.kind).toBe("multi-file");
+      expect(body.error).toMatch(/one file only/);
+    } finally {
+      await close();
+      cleanup();
+    }
+  });
+
+  it("answers 422 for an address with no verified source", async () => {
+    const { service, cleanup } = makeServer({ lookup: async () => { throw new AddressLookupError("no verified source for this address", "not-verified"); } });
+    const { url, close } = await listen(service);
+    try {
+      expect((await fetch(`${url}/v1/scan-address/${ADDRESS}`)).status).toBe(422);
+    } finally {
+      await close();
+      cleanup();
+    }
+  });
+
+  it("caps free scans per IP, independently of other IPs", async () => {
+    const { service, cleanup } = makeServer({ lookup: async () => ({ source: SCENARIO, name: "Coin", compiler: "0.8.24" }), perIp: 1, total: 30 });
+    const { url, close } = await listen(service);
+    try {
+      const get = (ip: string) => fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "cf-connecting-ip": ip } });
+      expect((await get("9.9.9.1")).status).toBe(200);
+      expect((await get("9.9.9.1")).status).toBe(429); // same IP, quota used
+      expect((await get("9.9.9.2")).status).toBe(200); // different IP, its own quota
+    } finally {
+      await close();
+      cleanup();
+    }
+  });
+
+  it("stops at the total daily budget even for different IPs", async () => {
+    const { service, cleanup } = makeServer({ lookup: async () => ({ source: SCENARIO, name: "Coin", compiler: "0.8.24" }), perIp: 10, total: 2 });
+    const { url, close } = await listen(service);
+    try {
+      const get = (ip: string) => fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "cf-connecting-ip": ip } });
+      expect((await get("9.9.9.10")).status).toBe(200);
+      expect((await get("9.9.9.11")).status).toBe(200);
+      expect((await get("9.9.9.12")).status).toBe(429);
+    } finally {
+      await close();
+      cleanup();
+    }
+  });
+
+  it("gives the free scan back and drops the paste-mode advice when the contract cannot be set up", async () => {
+    // Every search throws, as when the deployment reverts: scan() answers tried 0 with "could not be set up".
+    const { service, cleanup } = makeServer({ lookup: async () => ({ source: SCENARIO, name: "Coin", compiler: "0.8.24" }), perIp: 1, search: async () => { throw new Error("Execution reverted"); } });
+    const { url, close } = await listen(service);
+    try {
+      const get = () => fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "cf-connecting-ip": "9.9.9.20" } });
+      const first = await get();
+      expect(first.status).toBe(200);
+      const body = await first.json();
+      expect(body.tried).toBe(0);
+      expect(body.summary).toContain("could not set Coin up");
+      expect(body.summary).toContain("did not use one of your free scans");
+      expect(body.summary).not.toContain("Send the contract without a Scenario");
+      expect((await get()).status).toBe(200); // the only free scan was given back, so a second try is allowed
+    } finally {
+      await close();
+      cleanup();
+    }
+  });
+
+  it("is off (404) when addressScans is not configured", async () => {
+    const service = createScanService({
+      price: PRICE, publicUrl: "https://kestrel.example", relayer: "0x00000000000000000000000000000000000000cc", now: () => 1_800_000_000n,
+      settle: async () => { throw new Error("unused"); }, search: async (): Promise<SearchResult> => ({ found: false, tried: 0, durationMs: 0, surface: [] }),
+    });
+    const { url, close } = await listen(service);
+    try {
+      expect((await fetch(`${url}/v1/scan-address/${ADDRESS}`)).status).toBe(404);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("lookup: Sourcify first, then Blockscout with our key", async () => {
+  const { lookupAddressSource } = await import("../src/address-lookup.ts");
+  const KEY = "proapi_secret_test_key";
+  const OWN = 'pragma solidity 0.8.24;\nimport "@openzeppelin/contracts/token/ERC20/ERC20.sol";\ncontract Token is ERC20 { constructor() ERC20("T", "T") {} }';
+  type Route = (url: string) => Response;
+  const fake = (route: Route) => {
+    const seen: string[] = [];
+    const impl = (async (input: string | URL | Request) => { const url = String(input); seen.push(url); return route(url); }) as typeof fetch;
+    return { impl, seen };
+  };
+  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+  it("uses Blockscout only when Sourcify has nothing, and maps its file tree", async () => {
+    const { impl, seen } = fake((url) => url.includes("sourcify") ? json(404, {}) : json(200, {
+      name: "Token", language: "solidity", compiler_version: "v0.8.35+commit.47b9dedd", file_path: "contracts/token.sol", source_code: OWN,
+      additional_sources: [{ file_path: "@openzeppelin/contracts/token/ERC20/ERC20.sol", source_code: "// oz" }],
+    }));
+    const found = await lookupAddressSource(ADDRESS, impl, KEY);
+    expect(found).toMatchObject({ name: "Token", compiler: "0.8.35", source: OWN });
+    expect(seen[1]).toContain("api.blockscout.com/4663/api/v2/smart-contracts/");
+  });
+
+  it("does not call Blockscout without a key, and says why", async () => {
+    const { impl, seen } = fake(() => json(404, {}));
+    await expect(lookupAddressSource(ADDRESS, impl, undefined)).rejects.toThrow(/verified only on Blockscout/);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("reports not verified when neither has it, and never puts the key in an error", async () => {
+    const { impl } = fake((url) => url.includes("sourcify") ? json(404, {}) : json(200, { name: "X" }));
+    await expect(lookupAddressSource(ADDRESS, impl, KEY)).rejects.toThrow(/Sourcify or Blockscout/);
+    const quota = fake((url) => url.includes("sourcify") ? json(404, {}) : json(429, { message: `limit for ${KEY}` }));
+    const error = await lookupAddressSource(ADDRESS, quota.impl, KEY).catch((e: Error) => e);
+    expect((error as AddressLookupError).kind).toBe("fetch-failed");
+    expect((error as Error).message).not.toContain(KEY);
+  });
+});

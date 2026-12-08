@@ -56,6 +56,9 @@ describe("free quota", () => {
     expect(quota.take(holder.address, "2027-01-15")).toBe(true);
     expect(quota.take(holder.address.toLowerCase(), "2027-01-15")).toBe(true); // the same wallet in any case
     expect(quota.take(holder.address, "2027-01-15")).toBe(false);
+    quota.release(holder.address, "2027-01-15"); // given back: one is free again
+    expect(quota.left(holder.address, "2027-01-15")).toBe(1);
+    expect(quota.take(holder.address, "2027-01-15")).toBe(true);
     expect(quota.left(holder.address, "2027-01-15")).toBe(0);
     expect(quota.left(holder.address, "2027-01-16")).toBe(2); // a new UTC day
     expect(quota.left("0x00000000000000000000000000000000000000ee", "2027-01-15")).toBe(2); // another wallet

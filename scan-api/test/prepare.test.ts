@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { searchExploit } from "@enclaus/kestrel";
-import { likelyConditions, pickTarget, prepareScan, scenarioFor } from "../src/prepare.ts";
+import { helperFor, likelyConditions, pickTarget, prepareScan, scenarioFor, solidityDialect } from "../src/prepare.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 /** A fixture's contracts without its Scenario, as a judge would write them. */
@@ -186,4 +186,91 @@ describe("source mangled on the way (2026-12-02 Studio evaluation)", () => {
       expect(result.found, file).toBe(true);
     }
   }, 600_000);
+});
+
+// Old contracts (2026-12-08): the automatic setup wrote 0.6+ syntax, so every 0.4 contract failed to compile.
+const OLD_BANK = `pragma solidity ^0.4.19;
+contract OldBank {
+    mapping(address => uint256) public balances;
+    function Deposit() public payable { balances[msg.sender] += msg.value; }
+    function CashOut(uint256 amount) public {
+        if (amount <= balances[msg.sender]) {
+            if (msg.sender.call.value(amount)()) { balances[msg.sender] -= amount; }
+        }
+    }
+    function() public payable {}
+}
+`;
+
+describe("old Solidity", () => {
+  it("reads the compiler a pragma leads to", () => {
+    expect(solidityDialect("pragma solidity ^0.4.19;")).toBe("0.4");
+    expect(solidityDialect("pragma solidity 0.4.25;")).toBe("0.4");
+    expect(solidityDialect("pragma solidity ^0.5.0;")).toBe("0.5");
+    expect(solidityDialect("pragma solidity >=0.4.22 <0.6.0;")).toBe("0.5");
+    expect(solidityDialect("pragma solidity >=0.4.22 <0.5.0;")).toBe("0.4");
+    expect(solidityDialect("pragma solidity >=0.4.22 <0.9.0;")).toBe("modern");
+    expect(solidityDialect("pragma solidity >=0.4.22;")).toBe("modern");
+    expect(solidityDialect("pragma solidity ^0.8.24;")).toBe("modern");
+    expect(solidityDialect("contract A {}")).toBe("modern");
+  });
+
+  it("writes 0.4 setup syntax", () => {
+    const source = scenarioFor({ name: "Bank", abi: [], deployable: true, constructorInputs: [], constructorPayable: true }, undefined, "0.4");
+    expect(source).toContain("constructor() public payable {");
+    expect(source).toContain("new Bank.value(msg.value)()");
+    expect(source).not.toContain("{value:");
+  });
+
+  it("sets up a 0.4 bank on its own and finds the reentrancy", async () => {
+    const { result } = await scan(OLD_BANK);
+    expect(result.found).toBe(true);
+    expect(result.condition).toEqual({ template: "funds-leave", asset: { kind: "eth" } });
+  }, 120_000);
+});
+
+// Helper contracts (2026-12-08): old banks take their Log as a plain address. With the Scenario's own
+// address there, every Deposit reverted and nothing could be tested.
+const LOGGED_BANK = `pragma solidity ^0.4.19;
+contract LoggedBank {
+    mapping(address => uint256) public balances;
+    Log TransferLog;
+    function LoggedBank(address _lib) public { TransferLog = Log(_lib); }
+    function Deposit() public payable { balances[msg.sender] += msg.value; TransferLog.AddMessage(msg.sender, msg.value, "Deposit"); }
+    function CashOut(uint256 amount) public {
+        if (amount <= balances[msg.sender]) {
+            if (msg.sender.call.value(amount)()) { balances[msg.sender] -= amount; TransferLog.AddMessage(msg.sender, amount, "CashOut"); }
+        }
+    }
+    function() public payable {}
+}
+contract Log {
+    struct Message { address Sender; string Data; uint Val; uint Time; }
+    Message[] public History;
+    function AddMessage(address _adr, uint _val, string _data) public { History.push(Message(_adr, _data, _val, now)); }
+}
+`;
+
+describe("helper contracts", () => {
+  const helper = (name: string) => ({ name, abi: [], deployable: true, constructorInputs: [], constructorPayable: false });
+
+  it("matches an address input or setter to a helper by name", () => {
+    const helpers = [helper("Log"), helper("LogFile")];
+    expect(helperFor("_log", helpers, true)?.name).toBe("Log");
+    expect(helperFor("SetLogFile", helpers, false)?.name).toBe("LogFile");
+  });
+
+  it("uses the only helper for an unnamed input, never for an owner or a token", () => {
+    expect(helperFor("_lib", [helper("Log")], true)?.name).toBe("Log");
+    expect(helperFor("_owner", [helper("Log")], true)).toBeUndefined();
+    expect(helperFor("_token", [helper("Log")], true)).toBeUndefined();
+    expect(helperFor("setAdmin", [helper("Log")], false)).toBeUndefined();
+  });
+
+  it("deploys the Log a 0.4 bank needs and finds the reentrancy", async () => {
+    const { prepared, result } = await scan(LOGGED_BANK);
+    expect(prepared.source).toMatch(/Log h0 = new Log\(\);\s+LoggedBank c0 = new LoggedBank\(address\(h0\)\);/);
+    expect(result.found).toBe(true);
+    expect(result.condition).toEqual({ template: "funds-leave", asset: { kind: "eth" } });
+  }, 120_000);
 });

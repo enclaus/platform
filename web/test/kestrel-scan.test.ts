@@ -125,3 +125,18 @@ describe("parseScanResult and resultHeading", () => {
     expect(parseScanResult({ found: false, summary: "x", functionsSeen: Array.from({ length: 80 }, (_, i) => `f${i}()`) })!.functionsSeen).toHaveLength(50);
   });
 });
+
+describe("scan by address answers", () => {
+  it("reads a result, and sorts refusals by kind without trusting their shape", async () => {
+    const { parseAddressScan, ADDRESS_RE } = await import("../lib/kestrel-scan");
+    const ok = parseAddressScan(200, { found: false, summary: "No working exploit found.", tried: 40, contractName: "Vault", compiler: "0.8.24" });
+    expect(ok).toMatchObject({ ok: true, contractName: "Vault", compiler: "0.8.24", result: { found: false, tried: 40 } });
+    expect(parseAddressScan(200, { nothing: true })).toMatchObject({ ok: false, kind: "other" });
+    expect(parseAddressScan(422, { error: "verified across 3 files", kind: "multi-file" })).toEqual({ ok: false, kind: "multi-file", text: "verified across 3 files" });
+    expect(parseAddressScan(422, { error: "no verified source" })).toMatchObject({ kind: "not-verified" });
+    expect(parseAddressScan(429, null)).toMatchObject({ kind: "limit", text: "The scan API answered 429." });
+    expect(parseAddressScan(503, {})).toMatchObject({ kind: "busy" });
+    expect(ADDRESS_RE.test("0x1111111111111111111111111111111111111111")).toBe(true);
+    expect(ADDRESS_RE.test("0x1111")).toBe(false);
+  });
+});

@@ -9,16 +9,19 @@
 //                            (the likely ones are checked too), no ETH gets a 10 ETH scenario.
 //
 // Order of work for a scan: check the request (a bad request is never charged), check the queue
-// (a full queue is never charged), check the payment, prepare the scan (compile; a contract that
-// cannot be scanned is never charged), settle the payment on chain, then run the search.
+// (a full queue is never charged), compile it before the 402 offer (a contract that cannot be scanned
+// gets a 400 before anything is signed), check the payment, prepare the scan again (a paid retry must
+// not be refused, but still never charged), settle the payment on chain, then run the search.
 // One scan at a time: each one compiles and starts local chains, and the host is small.
 // The contract source is kept in memory for the scan only: it is never written to disk by this
 // service or logged. (The runner compiles it in a temporary folder that is deleted afterwards.)
 
+import { createHash } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import { type Address, isAddress } from "viem";
 import { type Condition, validateCondition } from "@enclaus/core";
 import type { SearchInput, SearchResult } from "@enclaus/kestrel";
+import { AddressLookupError, lookupAddressSource } from "./address-lookup.ts";
 import { PrepareError, type Prepared, prepareScan } from "./prepare.ts";
 import type { FreeQuota } from "./free-quota.ts";
 import { HolderPassError, parseHolderPass, utcDay, verifyHolderPass } from "./holder-pass.ts";
@@ -28,6 +31,9 @@ export const VERSION = "0.1.0";
 const MAX_BODY_BYTES = 200_000;
 /** Scans held at once (running + queued). Agents and evaluations send several requests together. */
 const DEFAULT_MAX_WAITING = 10;
+/** How long a compile verdict for an unpaid request is remembered (only its hash, never the source). */
+const VERDICT_TTL_MS = 10 * 60_000;
+const MAX_VERDICTS = 200;
 /** Scans that run side by side (each compiles and runs anvil; the server has 2 CPUs). */
 const DEFAULT_CONCURRENT = 2;
 
@@ -57,6 +63,18 @@ export interface ServiceOptions {
     isHolder: (wallet: Address) => Promise<boolean>;
     /** viem verifyMessage on a chain client (accepts ERC-1271 smart-contract wallets too). */
     verify: (args: { address: Address; message: string; signature: `0x${string}` }) => Promise<boolean>;
+  };
+  /**
+   * Free scans of a deployed, verified contract by address: no wallet, no payment. Single file only
+   * (see address-lookup.ts). Capped per caller IP and in total per day; off when unset.
+   */
+  addressScans?: {
+    /** Keyed by caller IP. */
+    perIp: FreeQuota;
+    /** Keyed by a constant key ("all"): the daily ceiling across every caller. */
+    total: FreeQuota;
+    /** Test seam: default lookupAddressSource (Sourcify over HTTPS). */
+    lookup?: (address: string) => Promise<{ source: string; name: string; compiler: string }>;
   };
   /** Test seam: turns the request into what Kestrel scans (default: prepareScan, which compiles). */
   prepare?: (request: ScanRequest) => Promise<Prepared>;
@@ -175,11 +193,50 @@ export function createScanService(options: ServiceOptions): Server {
     freeScans: options.freeScans
       ? { perDay: options.freeScans.quota.perDay, minTokens: options.freeScans.minTokens, token: options.freeScans.tokenSymbol, resets: "00:00 UTC", how: "Send header X-Holder-Pass: <wallet>.<validUntil>.<signature>, a signed holder pass (see the docs). Without free scans left, the normal payment offer comes back." }
       : null,
+    addressScans: options.addressScans
+      ? { endpoint: `${options.publicUrl.replace(/\/$/, "")}/v1/scan-address/<address>`, perIpPerDay: options.addressScans.perIp.perDay, totalPerDay: options.addressScans.total.perDay, note: "GET, no wallet, free. Only for a contract verified on Sourcify as a single Solidity file (OpenZeppelin imports are fine)." }
+      : null,
     docs: "https://enclaus.dev/docs/scan-api",
     relayer: options.relayer,
   });
 
   const prepare = options.prepare ?? prepareScan;
+
+  // Compile verdicts for requests that were checked before the 402 offer, keyed by a hash of the
+  // request, so an agent that asks again (or a marketplace that retries) does not compile twice.
+  // Only the hash, the outcome and the time are kept: never the source.
+  const verdicts = new Map<string, { error: string | null; at: number }>();
+  const requestKey = (request: ScanRequest) =>
+    createHash("sha256").update(JSON.stringify([request.source, request.scenarioEth ?? null, request.condition ?? null])).digest("hex");
+  function remember(key: string, error: string | null) {
+    verdicts.delete(key);
+    verdicts.set(key, { error, at: Date.now() });
+    while (verdicts.size > MAX_VERDICTS) verdicts.delete(verdicts.keys().next().value as string);
+  }
+
+  /** Compiles the request before the payment offer: a contract that cannot be scanned gets a 400 here,
+   *  so a payer never signs for a call that would be refused. Uses a queue slot like a scan. */
+  async function checkScannable(request: ScanRequest): Promise<void> {
+    const key = requestKey(request);
+    const known = verdicts.get(key);
+    if (known && Date.now() - known.at < VERDICT_TTL_MS) {
+      if (known.error) throw new HttpError(400, `${known.error} (nothing was charged)`);
+      return;
+    }
+    if (waiting >= maxWaiting) throw new HttpError(503, "busy: try again in a minute (nothing was charged)");
+    waiting++;
+    try {
+      await inSlot(() => prepare(request));
+      remember(key, null);
+    } catch (error) {
+      if (!(error instanceof PrepareError)) throw error;
+      remember(key, error.message);
+      log(`refused before offer: ${error.message.split(String.fromCharCode(10)).find((line) => /Error|not found|no contract/i.test(line))?.replace(/"[^"]*"/g, '"…"').slice(0, 160) ?? "unscannable"} chars=${request.source.length}`);
+      throw new HttpError(400, `${error.message} (nothing was charged)`);
+    } finally {
+      waiting--;
+    }
+  }
 
   /** Scans the prepared setup; if it cannot be deployed, tries the fallbacks, and if every one fails
    *  still answers (found: false, with the reason) rather than an error: the caller has paid. */
@@ -258,6 +315,64 @@ export function createScanService(options: ServiceOptions): Server {
         if (!options.freeScans) return send(res, 200, { on: false });
         return send(res, 200, { on: true, perDay: options.freeScans.quota.perDay, leftToday: options.freeScans.quota.left(freeMatch[1], utcDay(now())), resets: "00:00 UTC", minTokens: options.freeScans.minTokens, token: options.freeScans.tokenSymbol });
       }
+      const addressMatch = req.method === "GET" ? /^\/v1\/scan-address\/(0x[0-9a-fA-F]{40})$/.exec(path) : null;
+      if (addressMatch) {
+        const addressScans = options.addressScans;
+        if (!addressScans) return send(res, 404, { error: "scanning by address is not on" });
+        const address = addressMatch[1];
+        const ip = callerIp(req);
+        const day = utcDay(now());
+        if (addressScans.perIp.left(ip, day) <= 0) return send(res, 429, { error: `free scans by address are limited to ${addressScans.perIp.perDay} per IP per day, reset at 00:00 UTC` });
+        if (addressScans.total.left("all", day) <= 0) return send(res, 429, { error: `the free daily budget for scans by address is used up (${addressScans.total.perDay} a day, reset at 00:00 UTC)` });
+        if (waiting >= maxWaiting) return send(res, 503, { error: "busy: try again in a minute" });
+        let looked: { source: string; name: string; compiler: string };
+        try {
+          looked = await (addressScans.lookup ?? lookupAddressSource)(address);
+        } catch (error) {
+          if (error instanceof AddressLookupError) return send(res, error.kind === "fetch-failed" ? 503 : 422, { error: error.message, kind: error.kind });
+          throw error;
+        }
+        waiting++;
+        const received = Date.now();
+        try {
+          const outcome = await inSlot(async () => {
+            const started = Date.now();
+            let prepared: Prepared;
+            try {
+              prepared = await prepare({ source: looked.source, condition: null });
+            } catch (error) {
+              if (error instanceof PrepareError) throw new HttpError(400, `${looked.name} was fetched but could not be scanned: ${error.message}`);
+              throw error;
+            }
+            // Counted only now that there is something to scan, and checked again in the same statement.
+            if (!addressScans.perIp.take(ip, day)) return null;
+            if (!addressScans.total.take("all", day)) {
+              addressScans.perIp.release(ip, day);
+              return null;
+            }
+            let result = await scan(prepared);
+            log(`address scan found=${result.found} tried=${result.tried} address=${address} name=${looked.name} waitedMs=${started - received} scanMs=${Date.now() - started}`);
+            if (result.tried === 0) {
+              // Nothing was tried, so this was not a scan: give the free scan back.
+              addressScans.perIp.release(ip, day);
+              addressScans.total.release("all", day);
+              // The paste-mode advice ("send a Scenario") means nothing here: the visitor gave only an address.
+              if (/could not be set up/.test(result.reason ?? "")) {
+                const why = `Kestrel could not set ${looked.name} up on a fresh local chain on its own (deploying it with simple constructor values reverted), so nothing was scanned. Contracts behind a proxy, or that need specific constructor arguments or other contracts, often need a setup written by hand: paste the source with a Scenario contract in Pre-check. This did not use one of your free scans.`;
+                result = { ...result, summary: `No result: ${why}`, reason: why };
+              } else {
+                result = { ...result, summary: `${result.summary} This did not use one of your free scans.` };
+              }
+            }
+            return result;
+          });
+          if (!outcome) return send(res, 429, { error: "the free daily budget for scans by address is used up, reset at 00:00 UTC" });
+          return send(res, 200, { ...outcome, payment: null, address, contractName: looked.name, compiler: looked.compiler });
+        } finally {
+          waiting--;
+        }
+      }
+
       if (path !== "/v1/scan") return send(res, 404, { error: "not found" });
       if (req.method !== "POST") return send(res, 405, { error: "use POST" });
 
@@ -266,6 +381,7 @@ export function createScanService(options: ServiceOptions): Server {
 
       const header = header1(req, "payment-signature") ?? header1(req, "x-payment");
       const sendOffer = async (freeScan?: string) => {
+        await checkScannable(request);
         const hint = header1(req, "x-payer") ?? new URL(req.url ?? "/", "http://x").searchParams.get("payer") ?? undefined;
         const offer = req402Discount && (await holds(hint)) ? req402Discount : req402;
         res.setHeader("PAYMENT-REQUIRED", encodeHeader(paymentRequired(offer)));
@@ -284,11 +400,11 @@ export function createScanService(options: ServiceOptions): Server {
           await verifyHolderPass(pass, now(), free.verify);
           wallet = pass.wallet;
         } catch (error) {
-          if (error instanceof HolderPassError) return sendOffer(error.message);
+          if (error instanceof HolderPassError) return await sendOffer(error.message);
           throw error;
         }
-        if (!(await free.isHolder(wallet).catch(() => false))) return sendOffer(`this wallet holds fewer than ${free.minTokens} ${free.tokenSymbol}`);
-        if (free.quota.left(wallet, day) <= 0) return sendOffer(`no free scans left today (${free.quota.perDay} a day, reset at 00:00 UTC)`);
+        if (!(await free.isHolder(wallet).catch(() => false))) return await sendOffer(`this wallet holds fewer than ${free.minTokens} ${free.tokenSymbol}`);
+        if (free.quota.left(wallet, day) <= 0) return await sendOffer(`no free scans left today (${free.quota.perDay} a day, reset at 00:00 UTC)`);
         waiting++;
         const received = Date.now();
         try {
@@ -297,8 +413,12 @@ export function createScanService(options: ServiceOptions): Server {
             let prepared: Prepared;
             try {
               prepared = await prepare(request);
+              remember(requestKey(request), null);
             } catch (error) {
-              if (error instanceof PrepareError) throw new HttpError(400, `${error.message} (no free scan was used)`);
+              if (error instanceof PrepareError) {
+                remember(requestKey(request), error.message);
+                throw new HttpError(400, `${error.message} (no free scan was used)`);
+              }
               throw error;
             }
             // Counted only now, when the scan is about to run (and checked again in the same statement).
@@ -307,14 +427,14 @@ export function createScanService(options: ServiceOptions): Server {
             log(`free scan found=${result.found} tried=${result.tried} chars=${request.source.length} waitedMs=${started - received} scanMs=${Date.now() - started}`);
             return result;
           });
-          if (!outcome) return sendOffer(`no free scans left today (${free.quota.perDay} a day, reset at 00:00 UTC)`);
+          if (!outcome) return await sendOffer(`no free scans left today (${free.quota.perDay} a day, reset at 00:00 UTC)`);
           return send(res, 200, { ...outcome, payment: null, free: { wallet, leftToday: free.quota.left(wallet, day), perDay: free.quota.perDay } });
         } finally {
           waiting--;
         }
       }
 
-      if (!header) return sendOffer(passHeader && !options.freeScans ? "free scans are not on yet" : undefined);
+      if (!header) return await sendOffer(passHeader && !options.freeScans ? "free scans are not on yet" : undefined);
       const payment = parsePaymentHeader(header);
       // Full price for everyone; the holder price only if the wallet that signed holds enough tokens.
       const underFull = payment.authorization.value < options.price.amount;
@@ -369,6 +489,13 @@ export function createScanService(options: ServiceOptions): Server {
 function header1(req: IncomingMessage, name: string): string | undefined {
   const value = req.headers[name];
   return Array.isArray(value) ? value[0] : value;
+}
+
+/** The caller's IP for the per-IP free quota: CF-Connecting-IP, which Cloudflare sets and a caller cannot
+ *  (unlike X-Forwarded-For, whose first entry the caller controls). Trusted only because the port is bound
+ *  to the Cloudflare tunnel and not open; without the header (local runs) the socket address is used. */
+function callerIp(req: IncomingMessage): string {
+  return header1(req, "cf-connecting-ip")?.trim() || req.socket.remoteAddress || "unknown";
 }
 
 function send(res: ServerResponse, status: number, body: unknown) {

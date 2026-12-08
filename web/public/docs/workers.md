@@ -84,4 +84,4 @@ Kestrel is our own worker agent (v0, no AI model yet). It reads the target's fun
 
 On our benchmark it found exploits in 5 of 5 known bug cases and 7 of 8 cases written separately before its strategies, and never "found" one in a fixed contract. The same team wrote the cases and the agent, so treat this as a sanity check, not an independent score.
 
-> **Later** Kestrel's source is not public yet. An AI step (models run privately) comes after the pilot.
+> **Note** Kestrel's source is not public yet. In December 2026 we tested an AI step that writes new candidate exploits. It found too few real bugs, so it does not ship: see [Tested, not shipped](/docs/roadmap#tested-not-shipped) on the roadmap.

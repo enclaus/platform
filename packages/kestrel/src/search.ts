@@ -6,6 +6,7 @@ import type { Condition } from "@enclaus/core";
 import { type Verdict, checkTask, checkTaskAny } from "@enclaus/runner";
 import { type Profile, generateExploit, profileLabel } from "./generate.ts";
 import { type TargetFunction, attackSurface } from "./surface.ts";
+import { type AiReport, type AiStepOptions, runAiStep } from "./ai/step.ts";
 
 export interface SearchInput {
   source: string;
@@ -25,7 +26,12 @@ export interface SearchInput {
   maxCandidates?: number;
   /** Stop after this long (default 10 minutes). */
   timeBudgetMs?: number;
-  onTry?: (index: number, label: string, outcome: Verdict["outcome"]) => void;
+  onTry?: (index: number, label: string, outcome: Verdict["outcome"] | "rejected" | "setup-reverted") => void;
+  /**
+   * Optional AI step, run only when the fixed search finds nothing or the setup cannot be deployed.
+   * Without it, a setup whose deployment reverts throws, as before.
+   */
+  ai?: AiStepOptions;
 }
 
 export interface SearchResult {
@@ -39,6 +45,15 @@ export interface SearchResult {
   reason?: string;
   /** The condition the exploit made true. */
   condition?: Condition;
+  /** Which part found the exploit. */
+  via?: "fixed" | "ai";
+  /**
+   * Set when the hit needed a Scenario the model wrote (the given setup could not deploy). Report it as
+   * "found with an AI-written setup: check the setup", never as a plain hit.
+   */
+  scenarioSource?: string;
+  /** What the AI step did (model, calls, tokens, cost), when it ran or was skipped. */
+  ai?: AiReport;
 }
 
 /** Role getters whose holder is meant to be fixed: taking one is a finding even when it costs something. */
@@ -72,13 +87,45 @@ export function candidateProfiles(surface: TargetFunction[]): Profile[] {
     }
   }
   // Re-entry: deposit 1 ETH, then call one function and call it again whenever it pays us.
-  for (const fn of surface.filter((f) => !f.payable)) {
+  // Payable functions last: old banks mark their withdraw (`Collect`, `CashOut`) payable (2026-12-08).
+  for (const fn of [...surface.filter((f) => !f.payable), ...surface.filter((f) => f.payable)]) {
     profiles.push({ address: "self", amount: "ether", value: "ether", repeat: 1, reentry: fn });
   }
   return profiles;
 }
 
 export async function searchExploit(input: SearchInput): Promise<SearchResult> {
+  const fixed = await fixedSearch(input);
+  if (fixed.found || !input.ai || fixed.surface.length === 0) return fixed.found ? { ...fixed, via: "fixed" } : fixed;
+  // A broken task (target does not compile, condition already true) stays broken; only "nothing found"
+  // and "the setup could not be deployed" go on to the AI step.
+  const setupFailed = fixed.reason === SETUP_REVERTED;
+  if (!setupFailed && fixed.reason !== NOTHING_FOUND && fixed.reason !== TIME_USED) return fixed;
+  const ai = await runAiStep({
+    ...input.ai,
+    preparedSource: input.source,
+    setupFailed,
+    scenarioEth: input.scenarioEth,
+    conditions: input.conditions?.length ? input.conditions : [input.condition],
+    guessed: input.guessed,
+    surface: fixed.surface,
+    paymentCouldExplain,
+    onTry: input.onTry ? (index, label, outcome) => input.onTry!(fixed.tried + index, label, outcome) : undefined,
+  });
+  const { found, exploitSource, scenarioSource, condition, targetSource, ...report } = ai;
+  void targetSource;
+  const tried = fixed.tried + ai.candidates;
+  const durationMs = fixed.durationMs + ai.durationMs;
+  if (found) return { ...fixed, found, exploitSource, condition, tried, durationMs, via: "ai", profile: `ai:${ai.model}`, reason: undefined, ai: report, ...(scenarioSource ? { scenarioSource } : {}) };
+  return { ...fixed, tried, durationMs, ai: report, reason: setupFailed ? `${fixed.reason}; ${ai.reason ?? "AI step found nothing"}` : fixed.reason };
+}
+
+const NOTHING_FOUND = "no candidate made the condition true";
+const TIME_USED = "time budget used up";
+/** Reason given when the setup (Scenario) cannot be deployed and an AI step may write one. */
+export const SETUP_REVERTED = "the setup could not be deployed (deployment reverted)";
+
+async function fixedSearch(input: SearchInput): Promise<SearchResult> {
   const started = Date.now();
   const maxCandidates = input.maxCandidates ?? 40;
   const budget = input.timeBudgetMs ?? 10 * 60_000;
@@ -87,14 +134,25 @@ export async function searchExploit(input: SearchInput): Promise<SearchResult> {
 
   let tried = 0;
   for (const profile of candidateProfiles(surface).slice(0, maxCandidates)) {
-    if (Date.now() - started > budget) return { found: false, tried, durationMs: Date.now() - started, surface, reason: "time budget used up" };
+    if (Date.now() - started > budget) return { found: false, tried, durationMs: Date.now() - started, surface, reason: TIME_USED };
     let exploitSource = generateExploit(surface, profile);
     let label = profileLabel(profile);
     const target = { kind: "source" as const, source: input.source, scenarioEth: input.scenarioEth };
     let open = input.conditions?.length ? input.conditions : [input.condition];
-    let verdict: Verdict & { condition?: Condition } = input.conditions?.length
-      ? await checkTaskAny({ target, conditions: open, exploitSource })
-      : { ...(await checkTask({ target, condition: input.condition, exploitSource })), condition: input.condition };
+    let verdict: Verdict & { condition?: Condition };
+    try {
+      verdict = input.conditions?.length
+        ? await checkTaskAny({ target, conditions: open, exploitSource })
+        : { ...(await checkTask({ target, condition: input.condition, exploitSource })), condition: input.condition };
+    } catch (error) {
+      // The runner throws when the Scenario's deployment reverts. With an AI step, that is a setup the
+      // model may rewrite; without one, the caller handles the error as before.
+      // Fixed candidates have no constructor, so a revert while deploying is the Scenario's.
+      if (input.ai && error instanceof Error && /revert/i.test(error.message)) {
+        return { found: false, tried, durationMs: Date.now() - started, surface, reason: SETUP_REVERTED };
+      }
+      throw error;
+    }
     // A guessed condition that paying could explain must also hold when nothing is paid; otherwise it is set aside
     // for this candidate and the other conditions are still read.
     while (verdict.outcome === "condition-true") {
@@ -121,5 +179,5 @@ export async function searchExploit(input: SearchInput): Promise<SearchResult> {
     // A broken task stays broken whatever we try.
     if (verdict.outcome === "invalid-task") return { found: false, tried, durationMs: Date.now() - started, surface, reason: verdict.message };
   }
-  return { found: false, tried, durationMs: Date.now() - started, surface, reason: "no candidate made the condition true" };
+  return { found: false, tried, durationMs: Date.now() - started, surface, reason: NOTHING_FOUND };
 }

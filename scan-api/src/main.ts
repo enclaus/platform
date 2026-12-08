@@ -14,6 +14,10 @@
 //   SCAN_FREE_DB         free-scan counter (SQLite), default next to the relayer key (Docker: /data/free-scans.sqlite)
 //   SCAN_KEY_FILE        relayer key file, created on first start (default ./.data/relayer-key.txt;
 //                        in Docker /data/relayer-key.txt). The relayer pays the gas for settling.
+//   SCAN_ADDRESS_PER_IP_PER_DAY    free scans by contract address, per caller IP per UTC day, default 3 (0 turns it off)
+//   SCAN_ADDRESS_TOTAL_PER_DAY     ceiling across every caller, default 30
+//   SCAN_ADDRESS_FREE_DB           counters (SQLite), default next to the relayer key
+//   SCAN_BLOCKSCOUT_API_KEY        Blockscout PRO API key (optional): scans by address also read contracts verified only on Blockscout. Never logged
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,6 +95,17 @@ if (tokenFacts && holderMin) {
   };
 }
 
+// Free scans of a deployed, verified contract by address (docs/private-scan-enclave-design.md): no
+// wallet, no payment. Off with SCAN_ADDRESS_PER_IP_PER_DAY=0.
+const addressPerIp = Number(process.env.SCAN_ADDRESS_PER_IP_PER_DAY ?? 3);
+const addressScansDb = process.env.SCAN_ADDRESS_FREE_DB ?? path.join(path.dirname(keyFile), "address-scans.sqlite");
+const addressScans = addressPerIp > 0
+  ? {
+      perIp: openFreeQuota(addressScansDb, addressPerIp),
+      total: openFreeQuota(addressScansDb.replace(/\.sqlite$/, "-total.sqlite"), Number(process.env.SCAN_ADDRESS_TOTAL_PER_DAY ?? 30)),
+    }
+  : undefined;
+
 const server = createScanService({
   price,
   publicUrl: env("SCAN_PUBLIC_URL", "http://127.0.0.1:8090"),
@@ -99,6 +114,7 @@ const server = createScanService({
   relayer: relayer.address,
   discount,
   freeScans,
+  addressScans,
   concurrent: Number(process.env.SCAN_CONCURRENT ?? 2),
   maxWaiting: Number(process.env.SCAN_MAX_WAITING ?? 10),
 });

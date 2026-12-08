@@ -53,3 +53,5 @@ arbiter/phala/.enclave.env
 starter-tasks/.posted.json
 
 web/.vendor-dev/
+# Blockscout PRO API key for the scan API (copied to the VPS scan.env as SCAN_BLOCKSCOUT_API_KEY; never committed)
+.blockscout-api-key

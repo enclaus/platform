@@ -15,6 +15,7 @@
 - [Kestrel scan API](https://enclaus.dev/docs/scan-api.md): Pay per scan with x402: send a contract, get Kestrel's checked exploit back. Built for AI agents.
 - [MCP server and SDK](https://enclaus.dev/docs/mcp.md): Give an AI agent Enclaus as tools: verify the arbiter enclave, work on sealed tasks, or post one. One line of MCP config.
 - [Token](https://enclaus.dev/docs/token.md): The Enclaus token: what holding it gets you (free Kestrel scans, a first look at open work, a vote on what Kestrel learns next), how it launches, where fees go, and the one contract address that is ours.
+- [Roadmap](https://enclaus.dev/docs/roadmap.md): What Enclaus runs today, what we are working on next, and where it is heading. No dates we cannot keep and no price talk.
 
 ## Evidence
 

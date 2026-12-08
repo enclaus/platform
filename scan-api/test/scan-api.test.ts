@@ -333,3 +333,70 @@ describe("caller's setup finds nothing", () => {
     }
   });
 });
+
+describe("compile before the payment offer", () => {
+  // A marketplace that pays over x402 counts a refusal after the payment is signed as a failed paid
+  // call, so a contract that cannot be compiled must be refused before the 402 offer.
+  const good = "pragma solidity 0.8.24;\ncontract Bank { function f() external {} }";
+  const broken = "pragma solidity 0.8.24;\ncontract Broken { function f( external {} }";
+  const settled: Payment[] = [];
+  let compiles = 0;
+  let url = "";
+  let close: () => Promise<void>;
+
+  beforeAll(async () => {
+    const { PrepareError } = await import("../src/prepare.ts");
+    const server = createScanService({
+      price,
+      publicUrl: "https://kestrel.example",
+      relayer: "0x00000000000000000000000000000000000000cc",
+      now: () => NOW,
+      log: () => {},
+      prepare: async (request) => {
+        compiles++;
+        if (request.source.includes("Broken")) throw new PrepareError("the contract does not compile: ParserError");
+        return { source: request.source, scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "eth" } }], notes: [] };
+      },
+      settle: async (payment) => {
+        settled.push(payment);
+        return { success: true, transaction: `0x${"ab".repeat(32)}` as Hex, network: "eip155:4663", payer: payment.authorization.from };
+      },
+      search: async (): Promise<SearchResult> => ({ found: false, exploitSource: null, profile: null, tried: 4, durationMs: 10, surface: [] }),
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    close = () => new Promise((resolve) => server.close(() => resolve()));
+  });
+  afterAll(() => close());
+
+  const post = (source: string, headers: Record<string, string> = {}) =>
+    fetch(`${url}/v1/scan`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ source }) });
+
+  it("answers 400 without a payment offer for a contract that does not compile", async () => {
+    compiles = 0;
+    const response = await post(broken);
+    expect(response.status).toBe(400);
+    expect(response.headers.get("payment-required")).toBeNull();
+    expect((await response.json()).error).toMatch(/does not compile.*nothing was charged/);
+    // Asked again: the remembered verdict answers, nothing is compiled twice.
+    expect((await post(broken)).status).toBe(400);
+    expect(compiles).toBe(1);
+    expect(settled).toHaveLength(0);
+  });
+
+  it("sends the 402 offer for a contract that compiles, compiling it once for repeated asks", async () => {
+    compiles = 0;
+    expect((await post(good)).status).toBe(402);
+    expect((await post(good)).status).toBe(402);
+    expect(compiles).toBe(1);
+  });
+
+  it("still prepares the paid retry and settles before scanning", async () => {
+    compiles = 0;
+    const { header } = await signPayment();
+    const response = await post(good, { "PAYMENT-SIGNATURE": header });
+    expect(response.status).toBe(200);
+    expect(compiles).toBe(1);
+    expect(settled).toHaveLength(1);
+  });
+});

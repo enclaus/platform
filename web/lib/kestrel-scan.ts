@@ -164,3 +164,26 @@ export function resultHeading(result: ScanResult): string {
 }
 
 export const NOT_AN_AUDIT = "A scan is not an audit: finding nothing does not prove the contract is safe.";
+
+// ---------- Scan by address (free, no wallet) ----------
+
+export const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+
+export type AddressScanAnswer =
+  | { ok: true; result: ScanResult; contractName: string; compiler: string }
+  | { ok: false; text: string; kind: "multi-file" | "not-verified" | "limit" | "busy" | "other" };
+
+/** Reads the scan API's answer to GET /v1/scan-address/<address> into something the page can show. */
+export function parseAddressScan(status: number, body: unknown): AddressScanAnswer {
+  const v = (body ?? {}) as Record<string, unknown>;
+  const text = typeof v.error === "string" ? v.error : `The scan API answered ${status}.`;
+  if (status === 200) {
+    const result = parseScanResult(body);
+    if (!result) return { ok: false, text: "The scan API sent an answer this page cannot read.", kind: "other" };
+    return { ok: true, result, contractName: typeof v.contractName === "string" ? v.contractName : "", compiler: typeof v.compiler === "string" ? v.compiler : "" };
+  }
+  if (status === 422) return { ok: false, text, kind: v.kind === "multi-file" ? "multi-file" : "not-verified" };
+  if (status === 429) return { ok: false, text, kind: "limit" };
+  if (status === 503) return { ok: false, text, kind: "busy" };
+  return { ok: false, text, kind: "other" };
+}

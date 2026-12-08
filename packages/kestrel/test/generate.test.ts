@@ -38,9 +38,22 @@ describe("generateExploit", () => {
     expect(source).not.toContain("batch(");
   });
 
-  it("orders plain profiles before re-entry ones, one re-entry profile per non-payable function", () => {
+  it("accepts ETH sent with transfer() or send() (2,300 gas) without trying to re-enter", () => {
+    // Octio's Vault (2026-12-08): withdrawAll pays with transfer(), and a receive() that read storage reverted it.
+    const source = generateExploit(fns, { address: "self", amount: "ether", value: "ether", repeat: 1, reentry: null });
+    expect(source).toMatch(/receive\(\) external payable \{\s+if \(gasleft\(\) > 2300\) _reenter\(\);/);
+    expect(source).toMatch(/fallback\(\) external payable \{\s+if \(gasleft\(\) > 2300\) _reenter\(\);/);
+  });
+
+  it("orders plain profiles before re-entry ones, one re-entry profile per function, payable ones last", () => {
     const profiles = candidateProfiles(fns);
     expect(profiles.slice(0, 15).every((p) => p.reentry === null)).toBe(true);
-    expect(profiles.slice(15).map((p) => p.reentry?.signature)).toEqual(["withdraw(uint256)", "setOwner(address)"]);
+    expect(profiles.slice(15).map((p) => p.reentry?.signature)).toEqual(["withdraw(uint256)", "setOwner(address)", "deposit()"]);
+  });
+
+  it("also calls payable functions as actions, without ETH (old banks mark their withdraw payable)", () => {
+    const source = generateExploit(fns, { address: "self", amount: "ether", value: "ether", repeat: 1, reentry: fns[0] });
+    expect(source).toContain('t.call{value: 1 ether}(abi.encodeWithSignature("deposit()"))');
+    expect(source).toContain('            (ok, ) = t.call(abi.encodeWithSignature("deposit()"));');
   });
 });

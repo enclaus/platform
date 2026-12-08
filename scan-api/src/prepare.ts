@@ -44,6 +44,41 @@ const FILLABLE = /^(address|bool|string|bytes|bytes32|u?int(8|16|32|64|128|256)?
 
 export const hasScenario = (source: string) => /\bcontract\s+Scenario\b/.test(source);
 
+/**
+ * Which Solidity syntax the setup code must use. Foundry compiles the target with the newest
+ * compiler its pragma allows, so `^0.4.19` means 0.4.26 and `^0.5.0` means 0.5.17. Those older
+ * compilers do not know `call{value: ...}` (0.6+), and 0.4's low-level call returns only a bool.
+ * Versions before 0.4.22 (no `constructor`, no `abi.encodeWithSignature`) are not supported.
+ */
+export type SolidityDialect = "0.4" | "0.5" | "modern";
+export function solidityDialect(source: string): SolidityDialect {
+  const pragma = source.match(/pragma\s+solidity\s+([^;]+);/)?.[1] ?? "";
+  const upper = pragma.match(/<=?\s*0\.(\d+)\.(\d+)/);
+  if (upper) {
+    const minor = Number(upper[1]);
+    const exclusive = !pragma.includes("<=") && Number(upper[2]) === 0;
+    const highest = exclusive ? minor - 1 : minor;
+    if (highest <= 4) return "0.4";
+    if (highest === 5) return "0.5";
+    return "modern";
+  }
+  // Caret or an exact version: the minor version is fixed. ">=0.4.x" alone allows the newest compiler.
+  const fixed = pragma.match(/^\s*(\^|=)?\s*0\.(\d+)\./);
+  if (fixed && !/>/.test(pragma)) {
+    if (fixed[2] === "4") return "0.4";
+    if (fixed[2] === "5") return "0.5";
+  }
+  return "modern";
+}
+
+/** `target.call(data)` with an optional value, in the dialect's syntax. */
+const lowLevelCall = (target: string, data: string, value: string | undefined, dialect: SolidityDialect) =>
+  dialect === "modern" ? `${target}.call${value ? `{value: ${value}}` : ""}(${data})` : `${target}.call${value ? `.value(${value})` : ""}(${data})`;
+
+/** Assigns the success flag of a low-level call: 0.4's call returns only a bool. */
+const assignCall = (flag: string, call: string, dialect: SolidityDialect) => (dialect === "0.4" ? `${flag} = ${call};` : `(${flag}, ) = ${call};`);
+const declareCall = (flag: string, call: string, dialect: SolidityDialect) => (dialect === "0.4" ? `bool ${flag} = ${call};` : `(bool ${flag}, ) = ${call};`);
+
 /** Compiles the source (with a placeholder Scenario if it has none) and lists its contracts. */
 export async function inspectSource(source: string): Promise<ContractInfo[]> {
   const compiled = await compile(hasScenario(source) ? source : source + PLACEHOLDER_SCENARIO, NO_OP_EXPLOIT);
@@ -107,18 +142,54 @@ function argumentFor(input: AbiParameter, index: number, deployed: Map<string, s
   return `${type}(100)`;
 }
 
-const callWith = (target: string, fn: AbiFunction, value?: string) => {
+const callWith = (target: string, fn: AbiFunction, value: string | undefined, dialect: SolidityDialect) => {
   const signature = `${fn.name}(${fn.inputs.map((input) => input.type).join(",")})`;
   const values = fn.inputs.map((input, i) => argumentFor({ ...input, internalType: undefined } as AbiParameter, i));
-  return `${target}.call${value ? `{value: ${value}}` : ""}(abi.encodeWithSignature(${JSON.stringify(signature)}${values.map((v) => `, ${v}`).join("")}))`;
+  return lowLevelCall(target, `abi.encodeWithSignature(${JSON.stringify(signature)}${values.map((v) => `, ${v}`).join("")})`, value, dialect);
 };
+
+const signatures = (abi: readonly unknown[]) =>
+  (abi as AbiFunction[]).filter((item) => item.type === "function").map((fn) => `${fn.name}(${fn.inputs.map((input) => input.type).join(",")})`);
+
+/**
+ * Contracts in the source that the target only talks to, such as a Log or LogFile: deployable without
+ * arguments and not a base of the target (every function of a base also shows up in the target's ABI).
+ * Old contracts take them as a plain `address` (constructor or setter); without a real one there, the
+ * target reverts on every call that uses it, and nothing about it can be tested.
+ */
+export function helperContracts(target: ContractInfo, contracts: ContractInfo[]): ContractInfo[] {
+  const targetSignatures = new Set(signatures(target.abi));
+  return contracts.filter(
+    (c) => c !== target && c.name !== "Scenario" && c.deployable && c.constructorInputs.length === 0 && signatures(c.abi).some((signature) => !targetSignatures.has(signature)),
+  );
+}
+
+// Address inputs that are people or money, never a helper contract, unless the name says so.
+const NOT_A_HELPER = /owner|admin|wallet|beneficiary|recipient|creator|treasury|fee|token|to$/i;
+
+/** The helper an address input or setter name points to: by name (`_log` -> Log, `SetLogFile` -> LogFile),
+ *  or the only helper there is when `allowSingle` and the name does not look like a person or a token. */
+export function helperFor(hint: string, helpers: ContractInfo[], allowSingle: boolean): ContractInfo | undefined {
+  const word = hint.replace(/^_+/, "").replace(/^set_?/i, "").toLowerCase();
+  if (word.length >= 3) {
+    // Exact name first, then the longest name that overlaps ("logfile" picks LogFile over Log).
+    const named = helpers
+      .filter((c) => c.name.toLowerCase().includes(word) || word.includes(c.name.toLowerCase()))
+      .sort((a, b) => Number(b.name.toLowerCase() === word) - Number(a.name.toLowerCase() === word) || b.name.length - a.name.length);
+    if (named.length) return named[0];
+  }
+  return allowSingle && helpers.length === 1 && !NOT_A_HELPER.test(hint) ? helpers[0] : undefined;
+}
+
+/** The Scenario's constructor header: 0.4 and 0.5 require a visibility. */
+const constructorHeader = (dialect: SolidityDialect) => (dialect === "modern" ? "constructor() payable {" : "constructor() public payable {");
 
 /**
  * A Scenario that deploys `target` and the contracts its constructor needs (the deployer is the
  * Scenario, not the attacker), does the target's usual setup, gives it some of any token the
  * Scenario can mint, and gives it the scenario's ETH as other users' funds.
  */
-export function scenarioFor(target: ContractInfo, contracts: ContractInfo[] = [target]): string {
+export function scenarioFor(target: ContractInfo, contracts: ContractInfo[] = [target], dialect: SolidityDialect = "modern"): string {
   const byName = new Map(contracts.map((c) => [c.name, c]));
   const order: ContractInfo[] = [];
   const visit = (c: ContractInfo, depth: number) => {
@@ -133,35 +204,60 @@ export function scenarioFor(target: ContractInfo, contracts: ContractInfo[] = [t
 
   const deployed = new Map<string, string>();
   const lines: string[] = [];
+  // Helper contracts the target takes as a plain address (constructor input or `set...(address)`).
+  const helpers = helperContracts(target, contracts);
+  const constructorHelpers = target.constructorInputs.map((input) => (input.type === "address" ? helperFor(input.name ?? "", helpers, true) : undefined));
+  const setters = stateChanging(target.abi)
+    .filter((fn) => /^set/i.test(fn.name) && fn.inputs.length === 1 && fn.inputs[0].type === "address")
+    .map((fn) => ({ fn, helper: helperFor(fn.name, helpers, false) }))
+    .filter((s): s is { fn: AbiFunction; helper: ContractInfo } => s.helper !== undefined);
+  const helperVariables = new Map<string, string>();
+  for (const helper of new Set([...constructorHelpers, ...setters.map((s) => s.helper)])) {
+    if (!helper || order.includes(helper)) continue;
+    const variable = `h${helperVariables.size}`;
+    lines.push(`        ${helper.name} ${variable} = new ${helper.name}();`);
+    helperVariables.set(helper.name, variable);
+  }
   order.forEach((c, i) => {
     const variable = `c${i}`;
-    const args = c.constructorInputs.map((input, k) => argumentFor(input, k, deployed)).join(", ");
-    const value = c === target && c.constructorPayable ? "{value: msg.value}" : "";
-    lines.push(`        ${c.name} ${variable} = new ${c.name}${value}(${args});`);
+    const args = c.constructorInputs
+      .map((input, k) => (c === target && constructorHelpers[k] && helperVariables.has(constructorHelpers[k].name) ? `address(${helperVariables.get(constructorHelpers[k].name)})` : argumentFor(input, k, deployed)))
+      .join(", ");
+    const payable = c === target && c.constructorPayable;
+    // 0.4 and 0.5 send ETH with a constructor as `new C.value(v)(args)`.
+    const creation = !payable ? `new ${c.name}(${args})` : dialect === "modern" ? `new ${c.name}{value: msg.value}(${args})` : `new ${c.name}.value(msg.value)(${args})`;
+    lines.push(`        ${c.name} ${variable} = ${creation};`);
     deployed.set(c.name, variable);
   });
   lines.push(`        deployed = address(${deployed.get(target.name)});`);
+  // Point setters at the helpers, as the deployer would (they are usually owner-only; the Scenario is the owner).
+  for (const { fn, helper } of setters) {
+    const variable = helperVariables.get(helper.name);
+    if (!variable) continue;
+    const call = lowLevelCall("deployed", `abi.encodeWithSignature(${JSON.stringify(`${fn.name}(address)`)}, address(${variable}))`, undefined, dialect);
+    lines.push(`        { ${declareCall("done", call, dialect)} done; }`);
+  }
 
   // Usual setup by the deployer (initialize / init / setUp, once), so an uninitialized contract is
   // not reported as "anyone can take it"; a setup that can be called again is still found.
   for (const fn of stateChanging(target.abi).filter((f) => /^(initialize|init|setUp|setup)$/i.test(f.name) && f.inputs.every((input) => FILLABLE.test(input.type)))) {
-    lines.push(`        { (bool done, ) = ${callWith("deployed", fn)}; done; }`);
+    lines.push(`        { ${declareCall("done", callWith("deployed", fn, undefined, dialect), dialect)} done; }`);
   }
   // Tokens the target can hold: mint some to it from any helper token the Scenario deployed.
   for (const c of order.filter((c) => c !== target)) {
     const mint = stateChanging(c.abi).find((f) => f.name === "mint" && f.inputs.length === 2 && f.inputs[0].type === "address" && f.inputs[1].type === "uint256");
-    if (mint) lines.push(`        { (bool done, ) = address(${deployed.get(c.name)}).call(abi.encodeWithSignature("mint(address,uint256)", deployed, uint256(1000 ether))); done; }`);
+    if (mint) lines.push(`        { ${declareCall("done", lowLevelCall(`address(${deployed.get(c.name)})`, 'abi.encodeWithSignature("mint(address,uint256)", deployed, uint256(1000 ether))', undefined, dialect), dialect)} done; }`);
   }
   // ETH as other users' funds: payable constructor took it; otherwise a payable function without
   // arguments, then one with simple arguments (deposit(address) and the like), then a plain transfer.
-  if (!target.constructorPayable) lines.push(...fundingLines(target.abi));
+  if (!target.constructorPayable) lines.push(...fundingLines(target.abi, dialect));
   return `
 
 // Added by the Enclaus scan API: deploys ${target.name}${order.length > 1 ? ` (and ${order.filter((c) => c !== target).map((c) => c.name).join(", ")})` : ""}, does its usual setup and gives it the scenario's funds.
 contract Scenario {
     address private deployed;
 
-    constructor() payable {
+    ${constructorHeader(dialect)}
 ${lines.join("\n")}
     }
 
@@ -174,7 +270,7 @@ ${lines.join("\n")}
 
 /** Solidity lines that pass the Scenario's ETH to `deployed`: a payable function without arguments,
  *  then one with simple arguments (deposit(address) and the like), then a plain transfer. */
-function fundingLines(abi: readonly unknown[]): string[] {
+function fundingLines(abi: readonly unknown[], dialect: SolidityDialect = "modern"): string[] {
   const seen = new Set<string>();
   const payable = stateChanging(abi)
     .filter((f) => f.stateMutability === "payable" && f.inputs.every((input) => FILLABLE.test(input.type)))
@@ -184,8 +280,8 @@ function fundingLines(abi: readonly unknown[]): string[] {
     });
   payable.sort((a, b) => a.inputs.length - b.inputs.length);
   const lines = ["        if (msg.value > 0) {", "            bool ok;"];
-  for (const fn of payable) lines.push(`            if (!ok) (ok, ) = ${callWith("deployed", fn, "msg.value")};`);
-  lines.push('            if (!ok) (ok, ) = deployed.call{value: msg.value}("");', "        }");
+  for (const fn of payable) lines.push(`            if (!ok) ${assignCall("ok", callWith("deployed", fn, "msg.value", dialect), dialect)}`);
+  lines.push(`            if (!ok) ${assignCall("ok", lowLevelCall("deployed", '""', "msg.value", dialect), dialect)}`, "        }");
   return lines;
 }
 
@@ -197,6 +293,7 @@ function fundingLines(abi: readonly unknown[]): string[] {
  * deploys is only known at run time.
  */
 export function wrapCallerScenario(source: string, contracts: ContractInfo[]): string {
+  const dialect = solidityDialect(source);
   const renamed = source.replace(/\bcontract\s+Scenario\b/, "contract CallerScenario");
   const abi = contracts.filter((c) => c.name !== "Scenario" && c.deployable).flatMap((c) => c.abi);
   return `${renamed}
@@ -206,9 +303,9 @@ export function wrapCallerScenario(source: string, contracts: ContractInfo[]): s
 contract Scenario {
     address private deployed;
 
-    constructor() payable {
+    ${constructorHeader(dialect)}
         deployed = new CallerScenario().target();
-${fundingLines(abi).join("\n")}
+${fundingLines(abi, dialect).join("\n")}
     }
 
     function target() external view returns (address) {
@@ -279,7 +376,7 @@ export async function prepareScan(request: { source: string; scenarioEth?: strin
   const fallbackSources: { source: string; note: string; ownSetup?: boolean }[] = [];
   if (!hasScenario(source)) {
     const target = pickTarget(contracts);
-    source += scenarioFor(target, contracts);
+    source += scenarioFor(target, contracts, solidityDialect(source));
     notes.push(`The source had no Scenario contract, so the scan deployed ${target.name} itself${target.constructorInputs.length ? " with simple constructor values" : ""}.`);
   } else {
     const caller = contracts.find((c) => c.name === "Scenario");
@@ -293,7 +390,7 @@ export async function prepareScan(request: { source: string; scenarioEth?: strin
     try {
       const target = pickTarget(contracts);
       const renamed = sent.replace(/\bcontract\s+Scenario\b/, "contract CallerScenario");
-      fallbackSources.push({ source: renamed + scenarioFor(target, contracts), note: `Your Scenario could not be deployed, or found nothing, so the scan deployed ${target.name} itself instead.`, ownSetup: true });
+      fallbackSources.push({ source: renamed + scenarioFor(target, contracts, solidityDialect(sent)), note: `Your Scenario could not be deployed, or found nothing, so the scan deployed ${target.name} itself instead.`, ownSetup: true });
     } catch {
       // nothing deployable on its own: no fallback
     }
