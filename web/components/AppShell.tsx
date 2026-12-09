@@ -20,6 +20,7 @@ const NAV: NavItem[] = [
   { href: "/app/arbiter", label: "Arbiter" },
   { group: "Security" },
   { href: "/app/scan", label: "Scan a contract" },
+  { href: "/app/scan-board", label: "Scan board" },
   { group: "Private AI" },
   { href: "/app/precheck", label: "Pre-check" },
   { href: "/app/chat", label: "Private chat" },
@@ -28,7 +29,8 @@ const NAV: NavItem[] = [
   { href: "/app/steer", label: "Steer Kestrel" },
 ];
 
-const isActive = (pathname: string, href: string) => (href === "/app" ? pathname === "/app" : pathname.startsWith(href));
+// Whole path segments only, so /app/scan-board does not also mark /app/scan.
+const isActive = (pathname: string, href: string) => (href === "/app" ? pathname === "/app" : pathname === href || pathname.startsWith(`${href}/`));
 
 export function AppShell({ children, wallet }: { children: React.ReactNode; wallet: React.ReactNode }) {
   const pathname = usePathname();

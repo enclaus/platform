@@ -354,7 +354,7 @@ describe("compile before the payment offer", () => {
       log: () => {},
       prepare: async (request) => {
         compiles++;
-        if (request.source.includes("Broken")) throw new PrepareError("the contract does not compile: ParserError");
+        if (request.source.includes("Broken")) throw new PrepareError("does-not-compile", "the contract does not compile: ParserError");
         return { source: request.source, scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "eth" } }], notes: [] };
       },
       settle: async (payment) => {
@@ -398,5 +398,48 @@ describe("compile before the payment offer", () => {
     expect(response.status).toBe(200);
     expect(compiles).toBe(1);
     expect(settled).toHaveLength(1);
+  });
+});
+
+describe("logs on a contract that does not compile", () => {
+  // The compiler's message quotes the caller's source; the log keeps a reason code only.
+  it("logs the reason code, never the compiler message, before the offer and before payment", async () => {
+    const { PrepareError } = await import("../src/prepare.ts");
+    const secret = "drainTreasurySecretPath";
+    const lines: string[] = [];
+    const server = createScanService({
+      price,
+      publicUrl: "https://kestrel.example",
+      relayer: "0x00000000000000000000000000000000000000cc",
+      now: () => NOW,
+      log: (line) => lines.push(line),
+      prepare: async () => {
+        throw new PrepareError("does-not-compile", `the contract does not compile: Error (7576): Undeclared identifier.\n --> Target.sol:3:5:\n  |\n3 |     ${secret}(msg.sender);\n  |     ^^^^^^^^^^^^^^^^^^^^^^^`);
+      },
+      settle: async (payment) => ({ success: true, transaction: `0x${"ab".repeat(32)}` as Hex, network: "eip155:4663", payer: payment.authorization.from }),
+      search: async (): Promise<SearchResult> => ({ found: false, exploitSource: null, profile: null, tried: 0, durationMs: 0, surface: [] }),
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const post = (source: string, headers: Record<string, string> = {}) =>
+      fetch(`${base}/v1/scan`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ source }) });
+    try {
+      const offered = await post("pragma solidity 0.8.24;\ncontract A { function f() external {} }");
+      expect(offered.status).toBe(400);
+      // The caller still gets the full message, so they can fix their source.
+      expect((await offered.json()).error).toContain(secret);
+      const { header } = await signPayment();
+      expect((await post("pragma solidity 0.8.24;\ncontract B { function f() external {} }", { "PAYMENT-SIGNATURE": header })).status).toBe(400);
+      expect(lines.length).toBeGreaterThanOrEqual(2);
+      for (const line of lines) {
+        expect(line).not.toContain(secret);
+        expect(line).not.toContain("Undeclared");
+        expect(line).not.toContain("Target.sol");
+      }
+      expect(lines.some((line) => line.startsWith("refused before offer: reason=does-not-compile"))).toBe(true);
+      expect(lines.some((line) => line.startsWith("refused before payment: reason=does-not-compile"))).toBe(true);
+    } finally {
+      await new Promise((resolve) => server.close(() => resolve(undefined)));
+    }
   });
 });

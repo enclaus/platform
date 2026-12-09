@@ -1,5 +1,6 @@
 // Free scan by contract address: no wallet, no payment, capped per caller IP and in total per day.
 import type { Server } from "node:http";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,25 +13,28 @@ import { createScanService } from "../src/service.ts";
 
 const PRICE = { amount: 100_000n, payTo: "0x00000000000000000000000000000000000000aa" as Address, asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168" as Address, domain: { name: "Global Dollar", version: "1" }, maxTimeoutSeconds: 120 };
 const ADDRESS = "0x1111111111111111111111111111111111111111";
+const PARTNER_KEY = "kept_test_key_not_real";
 const SCENARIO = "pragma solidity 0.8.24;\ncontract Coin { mapping(address => uint256) public balanceOf; function mint(address to, uint256 amount) external { balanceOf[to] += amount; } }";
 
 type Lookup = (address: string) => Promise<{ source: string; name: string; compiler: string }>;
 
-function makeServer(opts: { lookup: Lookup; perIp?: number; total?: number; search?: () => Promise<SearchResult> }) {
+function makeServer(opts: { lookup: Lookup; perIp?: number; total?: number; partnerPerDay?: number; search?: () => Promise<SearchResult> }) {
   const dir = mkdtempSync(path.join(tmpdir(), "enclaus-address-scan-"));
   const perIp = openFreeQuota(path.join(dir, "ip.sqlite"), opts.perIp ?? 3);
   const total = openFreeQuota(path.join(dir, "total.sqlite"), opts.total ?? 30);
+  const partnerQuota = openFreeQuota(path.join(dir, "partners.sqlite"), opts.partnerPerDay ?? 2);
+  const partners = { quota: partnerQuota, byKeyHash: new Map([[createHash("sha256").update(PARTNER_KEY).digest("hex"), "kept"]]) };
   const service = createScanService({
     price: PRICE,
     publicUrl: "https://kestrel.example",
     relayer: "0x00000000000000000000000000000000000000cc",
     now: () => 1_800_000_000n,
-    addressScans: { perIp, total, lookup: opts.lookup },
+    addressScans: { perIp, total, partners, lookup: opts.lookup },
     prepare: async (request) => ({ source: request.source, scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "erc20" } }], notes: [] }),
     settle: async () => { throw new Error("must not be called: address scans are free"); },
     search: opts.search ?? (async (): Promise<SearchResult> => ({ found: true, exploitSource: "contract Exploit {}", tried: 2, durationMs: 10, surface: [] })),
   });
-  return { service, cleanup: () => { perIp.close(); total.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { service, cleanup: () => { perIp.close(); total.close(); partnerQuota.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
 async function listen(service: Server) {
@@ -121,6 +125,27 @@ describe("scan by address", () => {
       expect((await get("9.9.9.10")).status).toBe(200);
       expect((await get("9.9.9.11")).status).toBe(200);
       expect((await get("9.9.9.12")).status).toBe(429);
+    } finally {
+      await close();
+      cleanup();
+    }
+  });
+
+  it("gives a partner key its own quota, past the per-IP and total caps, and refuses a wrong key", async () => {
+    const { service, cleanup } = makeServer({ lookup: async () => ({ source: SCENARIO, name: "Coin", compiler: "0.8.24" }), perIp: 1, total: 1, partnerPerDay: 2 });
+    const { url, close } = await listen(service);
+    try {
+      const get = (headers: Record<string, string>) => fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "cf-connecting-ip": "9.9.9.30", ...headers } });
+      expect((await get({})).status).toBe(200); // the public caps (1 per IP, 1 in total) are now used up
+      expect((await get({})).status).toBe(429);
+      const first = await get({ "x-partner-key": PARTNER_KEY });
+      expect(first.status).toBe(200);
+      expect((await first.json()).partner).toEqual({ name: "kept", leftToday: 1, perDay: 2 });
+      expect((await get({ "x-partner-key": PARTNER_KEY })).status).toBe(200);
+      const over = await get({ "x-partner-key": PARTNER_KEY });
+      expect(over.status).toBe(429);
+      expect((await over.json()).error).toContain("partner quota");
+      expect((await get({ "x-partner-key": "wrong" })).status).toBe(401);
     } finally {
       await close();
       cleanup();

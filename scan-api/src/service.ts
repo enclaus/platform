@@ -25,6 +25,7 @@ import { AddressLookupError, lookupAddressSource } from "./address-lookup.ts";
 import { PrepareError, type Prepared, prepareScan } from "./prepare.ts";
 import type { FreeQuota } from "./free-quota.ts";
 import { HolderPassError, parseHolderPass, utcDay, verifyHolderPass } from "./holder-pass.ts";
+import type { UsageEvent, UsageStats } from "./usage-stats.ts";
 import { type Payment, PaymentError, type PriceConfig, type SettleResult, encodeHeader, parsePaymentHeader, paymentRequired, requirements, verifyOffChain } from "./x402.ts";
 
 export const VERSION = "0.1.0";
@@ -73,6 +74,12 @@ export interface ServiceOptions {
     perIp: FreeQuota;
     /** Keyed by a constant key ("all"): the daily ceiling across every caller. */
     total: FreeQuota;
+    /**
+     * Partners with their own daily quota (e.g. Sigil Kept): a request with header X-Partner-Key whose
+     * SHA-256 is listed here skips the per-IP and total caps and counts against `quota`, keyed by the
+     * partner's name. Only hashes are held, so the config never contains a usable key.
+     */
+    partners?: { quota: FreeQuota; byKeyHash: Map<string, string> };
     /** Test seam: default lookupAddressSource (Sourcify over HTTPS). */
     lookup?: (address: string) => Promise<{ source: string; name: string; compiler: string }>;
   };
@@ -86,6 +93,8 @@ export interface ServiceOptions {
   concurrent?: number;
   /** One line per paid scan: outcome and timing only, never the source (default console.log). */
   log?: (line: string) => void;
+  /** Daily counts that survive a redeploy (usage-stats.ts); off when unset. */
+  usage?: UsageStats;
   now?: () => bigint;
 }
 
@@ -98,9 +107,12 @@ export interface ScanRequest {
 
 class HttpError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** Set when the message may quote the caller's source (compiler output): logs show this code instead. */
+  logReason?: string;
+  constructor(status: number, message: string, logReason?: string) {
     super(message);
     this.status = status;
+    this.logReason = logReason;
   }
 }
 
@@ -164,6 +176,7 @@ export function createScanService(options: ServiceOptions): Server {
   const maxWaiting = options.maxWaiting ?? DEFAULT_MAX_WAITING;
   const concurrent = Math.max(1, options.concurrent ?? DEFAULT_CONCURRENT);
   const log = options.log ?? ((line: string) => console.log(line));
+  const count = (event: UsageEvent) => options.usage?.count(event, utcDay(now()));
   let waiting = 0;
   // A small slot pool: at most `concurrent` jobs run, the rest wait in arrival order.
   let running = 0;
@@ -231,8 +244,9 @@ export function createScanService(options: ServiceOptions): Server {
     } catch (error) {
       if (!(error instanceof PrepareError)) throw error;
       remember(key, error.message);
-      log(`refused before offer: ${error.message.split(String.fromCharCode(10)).find((line) => /Error|not found|no contract/i.test(line))?.replace(/"[^"]*"/g, '"…"').slice(0, 160) ?? "unscannable"} chars=${request.source.length}`);
-      throw new HttpError(400, `${error.message} (nothing was charged)`);
+      count("refused");
+      log(`refused before offer: reason=${error.reason} chars=${request.source.length}`);
+      throw new HttpError(400, `${error.message} (nothing was charged)`, error.reason);
     } finally {
       waiting--;
     }
@@ -259,7 +273,7 @@ export function createScanService(options: ServiceOptions): Server {
         return result;
       } catch (error) {
         lastError = ((error as { shortMessage?: string }).shortMessage ?? (error as Error).message).split(String.fromCharCode(10))[0].slice(0, 200);
-        console.error("scan setup failed, trying the next one:", lastError); // never the source
+        console.error("scan setup failed, trying the next one"); // no message: a revert reason is text from the source
       }
     }
     return {
@@ -322,8 +336,34 @@ export function createScanService(options: ServiceOptions): Server {
         const address = addressMatch[1];
         const ip = callerIp(req);
         const day = utcDay(now());
-        if (addressScans.perIp.left(ip, day) <= 0) return send(res, 429, { error: `free scans by address are limited to ${addressScans.perIp.perDay} per IP per day, reset at 00:00 UTC` });
-        if (addressScans.total.left("all", day) <= 0) return send(res, 429, { error: `the free daily budget for scans by address is used up (${addressScans.total.perDay} a day, reset at 00:00 UTC)` });
+        // A partner key, when sent, must be right: a wrong one is refused rather than quietly treated as public.
+        const partnerKey = header1(req, "x-partner-key")?.trim();
+        let partner: { name: string; quota: FreeQuota } | null = null;
+        if (partnerKey) {
+          const name = addressScans.partners?.byKeyHash.get(createHash("sha256").update(partnerKey).digest("hex"));
+          if (!name || !addressScans.partners) return send(res, 401, { error: "unknown partner key" });
+          partner = { name, quota: addressScans.partners.quota };
+        }
+        if (partner) {
+          if (partner.quota.left(partner.name, day) <= 0) return send(res, 429, { error: `the partner quota for scans by address is used up (${partner.quota.perDay} a day, reset at 00:00 UTC)` });
+        } else {
+          if (addressScans.perIp.left(ip, day) <= 0) return send(res, 429, { error: `free scans by address are limited to ${addressScans.perIp.perDay} per IP per day, reset at 00:00 UTC` });
+          if (addressScans.total.left("all", day) <= 0) return send(res, 429, { error: `the free daily budget for scans by address is used up (${addressScans.total.perDay} a day, reset at 00:00 UTC)` });
+        }
+        const takeOne = (): boolean => {
+          if (partner) return partner.quota.take(partner.name, day);
+          if (!addressScans.perIp.take(ip, day)) return false;
+          if (!addressScans.total.take("all", day)) {
+            addressScans.perIp.release(ip, day);
+            return false;
+          }
+          return true;
+        };
+        const giveBack = () => {
+          if (partner) return partner.quota.release(partner.name, day);
+          addressScans.perIp.release(ip, day);
+          addressScans.total.release("all", day);
+        };
         if (waiting >= maxWaiting) return send(res, 503, { error: "busy: try again in a minute" });
         let looked: { source: string; name: string; compiler: string };
         try {
@@ -341,21 +381,18 @@ export function createScanService(options: ServiceOptions): Server {
             try {
               prepared = await prepare({ source: looked.source, condition: null });
             } catch (error) {
-              if (error instanceof PrepareError) throw new HttpError(400, `${looked.name} was fetched but could not be scanned: ${error.message}`);
+              if (error instanceof PrepareError) throw new HttpError(400, `${looked.name} was fetched but could not be scanned: ${error.message}`, error.reason);
               throw error;
             }
             // Counted only now that there is something to scan, and checked again in the same statement.
-            if (!addressScans.perIp.take(ip, day)) return null;
-            if (!addressScans.total.take("all", day)) {
-              addressScans.perIp.release(ip, day);
-              return null;
-            }
+            if (!takeOne()) return null;
             let result = await scan(prepared);
-            log(`address scan found=${result.found} tried=${result.tried} address=${address} name=${looked.name} waitedMs=${started - received} scanMs=${Date.now() - started}`);
+            count(`${partner ? "partner" : "address"}-scan${result.tried === 0 ? "-empty" : ""}` as UsageEvent);
+            if (result.found) count("found");
+            log(`address scan found=${result.found} tried=${result.tried} address=${address} name=${looked.name}${partner ? ` partner=${partner.name}` : ""} waitedMs=${started - received} scanMs=${Date.now() - started}`);
             if (result.tried === 0) {
               // Nothing was tried, so this was not a scan: give the free scan back.
-              addressScans.perIp.release(ip, day);
-              addressScans.total.release("all", day);
+              giveBack();
               // The paste-mode advice ("send a Scenario") means nothing here: the visitor gave only an address.
               if (/could not be set up/.test(result.reason ?? "")) {
                 const why = `Kestrel could not set ${looked.name} up on a fresh local chain on its own (deploying it with simple constructor values reverted), so nothing was scanned. Contracts behind a proxy, or that need specific constructor arguments or other contracts, often need a setup written by hand: paste the source with a Scenario contract in Pre-check. This did not use one of your free scans.`;
@@ -366,8 +403,9 @@ export function createScanService(options: ServiceOptions): Server {
             }
             return result;
           });
-          if (!outcome) return send(res, 429, { error: "the free daily budget for scans by address is used up, reset at 00:00 UTC" });
-          return send(res, 200, { ...outcome, payment: null, address, contractName: looked.name, compiler: looked.compiler });
+          if (!outcome) return send(res, 429, { error: `the ${partner ? "partner quota" : "free daily budget"} for scans by address is used up, reset at 00:00 UTC` });
+          const quotaLeft = partner ? { partner: { name: partner.name, leftToday: partner.quota.left(partner.name, day), perDay: partner.quota.perDay } } : {};
+          return send(res, 200, { ...outcome, payment: null, address, contractName: looked.name, compiler: looked.compiler, ...quotaLeft });
         } finally {
           waiting--;
         }
@@ -385,6 +423,7 @@ export function createScanService(options: ServiceOptions): Server {
         const hint = header1(req, "x-payer") ?? new URL(req.url ?? "/", "http://x").searchParams.get("payer") ?? undefined;
         const offer = req402Discount && (await holds(hint)) ? req402Discount : req402;
         res.setHeader("PAYMENT-REQUIRED", encodeHeader(paymentRequired(offer)));
+        count("offer");
         log(`offer sent (402) chars=${request.source.length}${freeScan ? " free=refused" : ""}`);
         return send(res, 402, { ...paymentRequired(offer, "payment required"), ...(freeScan ? { freeScan } : {}) });
       };
@@ -417,13 +456,15 @@ export function createScanService(options: ServiceOptions): Server {
             } catch (error) {
               if (error instanceof PrepareError) {
                 remember(requestKey(request), error.message);
-                throw new HttpError(400, `${error.message} (no free scan was used)`);
+                throw new HttpError(400, `${error.message} (no free scan was used)`, error.reason);
               }
               throw error;
             }
             // Counted only now, when the scan is about to run (and checked again in the same statement).
             if (!free.quota.take(wallet, day)) return null;
             const result = await scan(prepared);
+            count("free-scan");
+            if (result.found) count("found");
             log(`free scan found=${result.found} tried=${result.tried} chars=${request.source.length} waitedMs=${started - received} scanMs=${Date.now() - started}`);
             return result;
           });
@@ -452,15 +493,18 @@ export function createScanService(options: ServiceOptions): Server {
             prepared = await prepare(request);
           } catch (error) {
             if (error instanceof PrepareError) {
-              // The kind of refusal only (first line, paths cut), never the source.
-              log(`refused before payment: ${error.message.split(String.fromCharCode(10)).find((line) => /Error|not found|no contract/i.test(line))?.replace(/"[^"]*"/g, '"…"').slice(0, 160) ?? "unscannable"} chars=${request.source.length}`);
-              throw new HttpError(400, `${error.message} (nothing was charged)`);
+              // The reason code only: the compiler's message can quote the source.
+              count("refused");
+              log(`refused before payment: reason=${error.reason} chars=${request.source.length}`);
+              throw new HttpError(400, `${error.message} (nothing was charged)`, error.reason);
             }
             throw error;
           }
           const settled = await options.settle(payment);
           const result = await scan(prepared);
           const repaired = prepared.notes.some((note) => /line breaks|code fences/.test(note));
+          count("paid-scan");
+          if (result.found) count("found");
           log(`scan found=${result.found} tried=${result.tried} chars=${request.source.length}${repaired ? " repaired=source" : ""} waitedMs=${started - received} scanMs=${Date.now() - started}`);
           return { settled, result };
         });
@@ -477,7 +521,7 @@ export function createScanService(options: ServiceOptions): Server {
         return send(res, 402, { ...paymentRequired(req402, error.message), reason: error.reason });
       }
       if (error instanceof HttpError) {
-        if (error.status !== 400 || !error.message.includes("nothing was charged")) log(`refused ${error.status}: ${error.message.slice(0, 120)}`);
+        if (error.status !== 400 || !error.message.includes("nothing was charged")) log(`refused ${error.status}: ${error.logReason ? `reason=${error.logReason}` : error.message.slice(0, 120)}`);
         return send(res, error.status, { error: error.message });
       }
       console.error("scan failed:", (error as Error).message.slice(0, 300)); // never the source

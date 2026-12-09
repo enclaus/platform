@@ -10,6 +10,7 @@
   --cream: #e0dcd1;
   --cream-strong: #f3f0e8;  /* text on blue */
   --muted: #9aa3a8;
+  --muted-dim: #7d868b;     /* quieter labels; still 4.5:1 on --ink */
   --hairline: rgb(224 220 209 / 0.18);
   --hairline-soft: rgb(224 220 209 / 0.09);
   --pass: #a8dcb1;

@@ -17,6 +17,10 @@
 //   SCAN_ADDRESS_PER_IP_PER_DAY    free scans by contract address, per caller IP per UTC day, default 3 (0 turns it off)
 //   SCAN_ADDRESS_TOTAL_PER_DAY     ceiling across every caller, default 30
 //   SCAN_ADDRESS_FREE_DB           counters (SQLite), default next to the relayer key
+//   SCAN_PARTNER_KEYS              partners with their own quota for scans by address: comma-separated
+//                                  name:sha256hex (SHA-256 of the key they send as X-Partner-Key; the key
+//                                  itself is never stored here), e.g. kept:9f86d0...
+//   SCAN_PARTNER_PER_DAY           scans by address per partner per UTC day, default 200
 //   SCAN_BLOCKSCOUT_API_KEY        Blockscout PRO API key (optional): scans by address also read contracts verified only on Blockscout. Never logged
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -25,6 +29,7 @@ import { type Address, type Hex, createPublicClient, createWalletClient, defineC
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { searchExploit } from "@enclaus/kestrel";
 import { openFreeQuota } from "./free-quota.ts";
+import { openUsageStats } from "./usage-stats.ts";
 import { VERSION, createScanService } from "./service.ts";
 import { CHAIN_ID, type PriceConfig, USDG, USDG_DOMAIN, settle } from "./x402.ts";
 
@@ -99,10 +104,24 @@ if (tokenFacts && holderMin) {
 // wallet, no payment. Off with SCAN_ADDRESS_PER_IP_PER_DAY=0.
 const addressPerIp = Number(process.env.SCAN_ADDRESS_PER_IP_PER_DAY ?? 3);
 const addressScansDb = process.env.SCAN_ADDRESS_FREE_DB ?? path.join(path.dirname(keyFile), "address-scans.sqlite");
+/** SCAN_PARTNER_KEYS ("name:sha256hex,...") into a lookup by key hash; undefined when none are set. */
+function parsePartnerKeys(raw: string) {
+  const byKeyHash = new Map<string, string>();
+  for (const entry of raw.split(",").map((part) => part.trim()).filter(Boolean)) {
+    const [name, hash] = entry.split(":");
+    if (!name || !/^[0-9a-f]{64}$/.test(hash ?? "")) throw new Error("SCAN_PARTNER_KEYS entries must be name:sha256hex");
+    byKeyHash.set(hash, name);
+  }
+  if (byKeyHash.size === 0) return undefined;
+  const quota = openFreeQuota(addressScansDb.replace(/\.sqlite$/, "-partners.sqlite"), Number(process.env.SCAN_PARTNER_PER_DAY ?? 200));
+  return { quota, byKeyHash };
+}
+
 const addressScans = addressPerIp > 0
   ? {
       perIp: openFreeQuota(addressScansDb, addressPerIp),
       total: openFreeQuota(addressScansDb.replace(/\.sqlite$/, "-total.sqlite"), Number(process.env.SCAN_ADDRESS_TOTAL_PER_DAY ?? 30)),
+      partners: parsePartnerKeys(process.env.SCAN_PARTNER_KEYS ?? ""),
     }
   : undefined;
 
@@ -115,6 +134,8 @@ const server = createScanService({
   discount,
   freeScans,
   addressScans,
+  // Daily counts only (no addresses, IPs or code), next to the other counters on the data volume.
+  usage: openUsageStats(process.env.SCAN_USAGE_DB ?? path.join(path.dirname(keyFile), "usage.sqlite")),
   concurrent: Number(process.env.SCAN_CONCURRENT ?? 2),
   maxWaiting: Number(process.env.SCAN_MAX_WAITING ?? 10),
 });

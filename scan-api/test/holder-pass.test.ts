@@ -97,7 +97,7 @@ describe("free scans in the service", () => {
       log: () => {},
       freeScans: { quota, minTokens: "1000", tokenSymbol: "TEST", isHolder: async (wallet) => holders.has(wallet.toLowerCase()), verify },
       prepare: async (request) => {
-        if (prepareFails) throw new PrepareError("contract does not compile");
+        if (prepareFails) throw new PrepareError("does-not-compile", "contract does not compile");
         return { source: request.source, scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "eth" } }], notes: [] };
       },
       settle: async (payment) => {

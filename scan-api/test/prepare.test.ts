@@ -111,6 +111,16 @@ describe("helpers", () => {
     expect(source).toContain("function target() external view returns (address)");
   });
 
+  it("fills a struct constructor argument made of simple values, as Pons launcher tokens take their socials", () => {
+    const socials = { name: "socials_", type: "tuple", internalType: "struct Launch.Socials", components: [{ name: "twitter", type: "string", internalType: "string" }, { name: "website", type: "string", internalType: "string" }] };
+    const launch = { ...contract("Launch", 1), constructorInputs: [{ name: "name_", type: "string" }, socials, { name: "curve_", type: "address" }] };
+    expect(pickTarget([launch]).name).toBe("Launch");
+    expect(scenarioFor(launch)).toContain('new Launch("Enclaus scan 0", Launch.Socials("Enclaus scan 10", "Enclaus scan 11"), address(this))');
+    // An array of structs is still not filled.
+    const list = { ...contract("List", 1), constructorInputs: [{ ...socials, type: "tuple[]", internalType: "struct Launch.Socials[]" }] };
+    expect(() => pickTarget([list])).toThrow(/no contract in the source can be deployed/);
+  });
+
   it("lists the caller's condition first, then ETH, the own token and role getters", () => {
     const abi = [
       { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }] },

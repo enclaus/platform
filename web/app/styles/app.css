@@ -161,7 +161,7 @@
 .page-head h1 { margin: var(--space-2) 0 0; font-size: clamp(30px, 3.4vw, 40px); line-height: 1; letter-spacing: -0.03em; color: var(--cream); }
 .page-head p { margin: var(--space-3) 0 0; color: var(--muted); max-width: 620px; }
 .side-nav .sep { height: 1px; margin: var(--space-3) 0; background: var(--hairline-soft); }
-.side-nav .group { padding: var(--space-3) var(--space-3) var(--space-1); font: 400 10px/1 var(--font-mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+.side-nav .group { padding: var(--space-3) var(--space-3) var(--space-1); font: 400 9px/1 var(--font-mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted-dim); }
 
 /* Stat tiles */
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--hairline-soft); margin-bottom: var(--space-5); }
@@ -408,3 +408,13 @@ table.data--static td.num { white-space: nowrap; }
 .precheck-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .precheck-actions .button { width: auto; }
 @media (max-width: 760px) { .precheck-actions .button { width: 100%; } }
+
+/* Scan board (/app/scan-board) */
+table.scan-board td.mono { white-space: nowrap; }
+table.scan-board td.mono a { color: #8ab8ee; text-decoration: none; }
+table.scan-board td.mono a:hover { text-decoration: underline; }
+.scan-board-limits { margin: 0; padding-left: var(--space-5); max-width: 72ch; color: var(--muted); }
+.scan-board-limits li + li { margin-top: var(--space-2); }
+.scan-board-cta { margin: var(--space-5) 0 0; }
+table.scan-board .scan-board-masked b { color: var(--muted); letter-spacing: 0; }
+table.scan-board .scan-board-worked { color: var(--cream); font-weight: 700; }

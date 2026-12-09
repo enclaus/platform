@@ -35,7 +35,16 @@ export interface Prepared {
   ownSetup?: boolean;
 }
 
-export class PrepareError extends Error {}
+/** Why a source cannot be scanned, as a fixed code: logs keep this, never the message (it can quote the source). */
+export type PrepareReason = "does-not-compile" | "exploit-does-not-compile" | "compiler-failed" | "no-deployable-contract";
+
+export class PrepareError extends Error {
+  reason: PrepareReason;
+  constructor(reason: PrepareReason, message: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
 
 const NO_OP_EXPLOIT = "// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\ncontract Exploit { function run(address) external {} }\n";
 const PLACEHOLDER_SCENARIO = "\ncontract Scenario { function target() external view returns (address) { return address(0); } }\n";
@@ -83,7 +92,10 @@ const declareCall = (flag: string, call: string, dialect: SolidityDialect) => (d
 export async function inspectSource(source: string): Promise<ContractInfo[]> {
   const compiled = await compile(hasScenario(source) ? source : source + PLACEHOLDER_SCENARIO, NO_OP_EXPLOIT);
   try {
-    if (!compiled.ok) throw new PrepareError(compiled.reason === "target" ? `the contract does not compile: ${compiled.message}` : compiled.message);
+    if (!compiled.ok) {
+      if (compiled.reason === "target") throw new PrepareError("does-not-compile", `the contract does not compile: ${compiled.message}`);
+      throw new PrepareError(compiled.reason === "exploit" ? "exploit-does-not-compile" : "compiler-failed", compiled.message);
+    }
     const dir = path.join(compiled.workdir, "out", "Target.sol");
     const contracts: ContractInfo[] = [];
     for (const file of await readdir(dir)) {
@@ -109,8 +121,13 @@ const stateChanging = (abi: readonly unknown[]) =>
 
 /** The contract type a constructor input expects ("contract Token" -> "Token"), if any. */
 const contractType = (input: AbiParameter) => ((input as { internalType?: string }).internalType ?? "").match(/^contract (\w+)$/)?.[1];
-/** An input we can fill: a simple value, or another contract from the same source. */
-const fillable = (input: AbiParameter) => FILLABLE.test(input.type) || contractType(input) !== undefined;
+/** The Solidity name of a struct input ("struct PonsV2LauncherToken.Socials" -> "PonsV2LauncherToken.Socials"), if any. */
+const structType = (input: AbiParameter) => (input.type === "tuple" ? ((input as { internalType?: string }).internalType ?? "").match(/^struct ([\w.]+)$/)?.[1] : undefined);
+const components = (input: AbiParameter) => ((input as { components?: readonly AbiParameter[] }).components ?? []);
+/** An input we can fill: a simple value, another contract from the same source, or a struct of those
+ *  (Pons launcher tokens take their socials as a struct). Arrays are not filled. */
+const fillable = (input: AbiParameter): boolean =>
+  FILLABLE.test(input.type) || contractType(input) !== undefined || (structType(input) !== undefined && components(input).length > 0 && components(input).every(fillable));
 
 /**
  * The contract to attack when the source has no Scenario. A contract that takes other contracts in
@@ -121,7 +138,7 @@ export function pickTarget(contracts: ContractInfo[]): ContractInfo {
   const candidates = contracts
     .filter((c) => c.name !== "Scenario" && c.deployable && c.constructorInputs.every(fillable))
     .map((c, index) => ({ c, index, score: c.constructorInputs.filter((input) => contractType(input)).length * 100 + stateChanging(c.abi).length }));
-  if (candidates.length === 0) throw new PrepareError("no contract in the source can be deployed on its own (abstract contracts, interfaces, or constructor arguments of complex types)");
+  if (candidates.length === 0) throw new PrepareError("no-deployable-contract", "no contract in the source can be deployed on its own (abstract contracts, interfaces, or constructor arguments of complex types)");
   candidates.sort((a, b) => b.score - a.score || b.index - a.index);
   return candidates[0].c;
 }
@@ -129,6 +146,8 @@ export function pickTarget(contracts: ContractInfo[]): ContractInfo {
 function argumentFor(input: AbiParameter, index: number, deployed: Map<string, string> = new Map()): string {
   const wanted = contractType(input);
   if (wanted) return deployed.get(wanted) ?? `${wanted}(address(this))`;
+  const struct = structType(input);
+  if (struct) return `${struct}(${components(input).map((part, k) => argumentFor(part, index * 10 + k, deployed)).join(", ")})`;
   const type = input.type;
   if (type === "address") return "address(this)";
   if (type === "bool") return "true";
