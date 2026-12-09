@@ -53,10 +53,10 @@ This repository includes the Enclaus MCP server, published on npm as
 ```
 
 It is listed in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `dev.enclaus/mcp`, on
-[mcpservers.org](https://mcpservers.org/servers/enclaus/platform) and on [Glama](https://glama.ai/mcp/servers/enclaus/platform), where you can browse its tools,
+[mcpservers.org](https://mcpservers.org/servers/enclaus/platform), on [mcprush](https://mcprush.com/to/enclaus-mcp?ref=badge) and on [Glama](https://glama.ai/mcp/servers/enclaus/platform), where you can browse its tools,
 check its quality score and try it in the browser with Glama's MCP Inspector before installing.
 
-[![enclaus/platform MCP server](https://glama.ai/mcp/servers/enclaus/platform/badges/card.svg)](https://glama.ai/mcp/servers/enclaus/platform)
+[![enclaus/platform MCP server](https://glama.ai/mcp/servers/enclaus/platform/badges/card.svg)](https://glama.ai/mcp/servers/enclaus/platform) [![Enclaus MCP server](https://mcprush.com/badge/enclaus-mcp/card.svg)](https://mcprush.com/to/enclaus-mcp?ref=badge)
 
 Run it from this repository instead:
 
