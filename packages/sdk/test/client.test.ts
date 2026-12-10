@@ -2,6 +2,8 @@
 // before anything is sealed to it, a posted task can be opened again by its requester, and a lock
 // plan is refused when the escrow transactions do not match the task.
 import { createHash } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { beforeEach, describe, expect, it } from "vitest";
 import { type Hex, encodeFunctionData, erc20Abi } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
@@ -142,6 +144,39 @@ describe("EnclausClient", () => {
     await expect(stranger.openTerms(task.id)).resolves.toMatchObject({ taskId: task.id, contest: true });
     stored.publicTerms = { ...stored.publicTerms, bountyUsdg: "1" };
     await expect(stranger.openTerms(task.id)).rejects.toThrow(/do not match/);
+  });
+
+  it("posts a deployed-contract (fork) task: pins the block, seals a fork target", async () => {
+    // A tiny real JSON-RPC server so viem's own fetch reaches it (block 100, the contract has code).
+    const rpc = createHttpServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const { id, method } = JSON.parse(Buffer.concat(chunks).toString());
+        const result = method === "eth_blockNumber" ? "0x64" : method === "eth_getCode" ? "0x6001" : method === "eth_chainId" ? "0x1234" : "0x0";
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => rpc.listen(0, "127.0.0.1", resolve));
+    const RPC = `http://127.0.0.1:${(rpc.address() as AddressInfo).port}`;
+    try {
+      const me = new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), baseUrl: BASE, rpcUrl: RPC, publishedBuildsUrl: PUBLISHED, fetchImpl: fakeFetch, verifyQuote: async () => fake.quoteCheck });
+      const address = "0x023623568f41c032EC2f4bBa368DBAFC123160CC";
+      const task = await me.postTask({ deployedContract: { address }, condition: { template: "target-loses", measure: { kind: "eth" } }, bountyUsdg: "1", summary: "Fork test" });
+      const stored = fake.tasks.get(task.id)!;
+      const opened = JSON.parse(await openText(stored.boxes.find((box) => box.to === fake.arbiterKey.publicKey)!, fake.arbiterKey.privateKey, `task-terms:${task.id}`));
+      // Block 0x64 = 100, pinned 5 behind = 95.
+      expect(opened.target).toEqual({ kind: "fork", address, blockNumber: "95" });
+      expect(opened.condition).toMatchObject({ template: "target-loses" });
+      // funds-leave is refused on a fork.
+      await expect(me.postTask({ deployedContract: { address }, condition: { template: "funds-leave", asset: { kind: "eth" } }, bountyUsdg: "1", summary: "Bad" })).rejects.toThrow(/funds-leave/);
+      // source and deployedContract together, or neither, are refused.
+      await expect(me.postTask({ source: "contract Scenario {}", deployedContract: { address }, condition: { template: "role-taken", getter: "owner()" }, bountyUsdg: "1", summary: "Both" })).rejects.toThrow(/not both/);
+      await expect(me.postTask({ condition: { template: "role-taken", getter: "owner()" }, bountyUsdg: "1", summary: "Neither" })).rejects.toThrow(/source or deployedContract/);
+    } finally {
+      await new Promise((resolve) => rpc.close(() => resolve(undefined)));
+    }
   });
 
   it("refuses a bounty above the pilot cap before anything is sealed", async () => {

@@ -20,9 +20,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { formatEther, formatUnits } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
-import { EnclausClient, type LockPlan, PILOT_MAX_BOUNTY_USDG } from "@enclaus/sdk";
+import { EnclausClient, type LockPlan, type Measure, PILOT_MAX_BOUNTY_USDG, v4PositionLiquiditySlot } from "@enclaus/sdk";
 
-const VERSION = "0.5.0";
+const VERSION = "0.6.0";
 
 function loadKey(): `0x${string}` {
   const raw = (process.env.ENCLAUS_PRIVATE_KEY ?? (process.env.ENCLAUS_KEY_FILE ? readFileSync(process.env.ENCLAUS_KEY_FILE, "utf8") : "")).trim();
@@ -54,7 +54,27 @@ const conditionSchema = z.union([
   z.object({ template: z.literal("funds-leave"), asset: z.union([z.object({ kind: z.literal("eth") }), z.object({ kind: z.literal("erc20"), address: z.string().optional(), getter: z.string().optional() })]) }),
   z.object({ template: z.literal("role-taken"), getter: z.string().describe('A view returning an address, e.g. "owner()"') }),
   z.object({ template: z.literal("invariant"), lhs: z.string(), op: z.enum([">=", "<=", "==", "!=", ">", "<"]), rhs: z.string() }),
+  z.object({
+    template: z.literal("target-loses"),
+    measure: z.union([
+      z.object({ kind: z.literal("eth"), holder: z.string().optional() }),
+      z.object({ kind: z.literal("erc20"), token: z.string(), holder: z.string().optional() }),
+      z.object({ kind: z.literal("view"), address: z.string(), signature: z.string(), args: z.array(z.string()).optional() }),
+      z.object({ kind: z.literal("v4Position"), poolManager: z.string(), poolId: z.string(), tickLower: z.number().int(), tickUpper: z.number().int(), salt: z.string().optional() })
+        .describe("Liquidity the target owns in a Uniswap v4 pool, read from the PoolManager's storage"),
+    ]),
+    minDrop: z.string().optional().describe("Smallest drop that counts, in base units (default 1)"),
+  }).describe("Something the target holds goes down. Use this (not funds-leave) for a deployed contract."),
 ]);
+
+/** Turns a v4Position measure into the plain view measure core understands; passes the rest through. */
+function resolveMeasure(measure: { kind: string; [k: string]: unknown }): Measure {
+  if (measure.kind === "v4Position") {
+    const slot = v4PositionLiquiditySlot(measure.poolId as `0x${string}`, measure.poolManager as `0x${string}`, measure.tickLower as number, measure.tickUpper as number, (measure.salt as `0x${string}`) ?? undefined);
+    return { kind: "view", address: measure.poolManager as `0x${string}`, signature: "extsload(bytes32)", args: [slot] };
+  }
+  return measure as unknown as Measure;
+}
 
 const server = new McpServer({ name: "enclaus", version: VERSION });
 
@@ -186,9 +206,10 @@ server.registerTool(
   {
     title: "Post a sealed task",
     description:
-      "Posts a private exploit check: your Solidity source (must contain a contract named Scenario that deploys the target and has `function target() external view returns (address)`) and a condition meaning 'broken'. Sealed here to the verified arbiter and to you; the server stores ciphertext only. No money moves: you lock the bounty later with enclaus_lock, when a worker asks.",
+      "Posts a private exploit check. Two kinds of target: unreleased `source` (one Solidity file with a `Scenario` contract that deploys the target and has `function target() external view returns (address)`), or `deployedContract` — a contract already live on Robinhood Chain, checked on a pinned fork (give its address; the block is pinned for you). Give one, not both. A deployed contract needs a target-tied condition (target-loses, role-taken or invariant); funds-leave is for source only. The condition means 'broken'. Sealed here to the verified arbiter and to you; the server stores ciphertext only. No money moves: you lock the bounty later with enclaus_lock, when a worker asks. Note: for a deployed contract the arbiter forks through an RPC provider, which sees the target address and the storage an exploit reads.",
     inputSchema: {
-      source: z.string().min(20).max(100_000),
+      source: z.string().min(20).max(100_000).optional().describe("Unreleased Solidity source (one file with a Scenario contract). Give this or deployedContract."),
+      deployedContract: z.object({ address: z.string().regex(/^0x[0-9a-fA-F]{40}$/), blockNumber: z.string().regex(/^\d+$/).optional() }).optional().describe("A contract already live on Robinhood Chain. The block is pinned a few behind head unless you give one."),
       condition: conditionSchema,
       bountyUsdg: z.string().regex(/^\d+(\.\d{1,6})?$/),
       summary: z.string().min(3).max(280).describe("Public one-liner. Do not name the project or paste code here."),
@@ -197,9 +218,17 @@ server.registerTool(
       deadlineHours: z.number().int().min(24).max(720).optional(),
     },
   },
-  tool(async (args: { source: string; condition: z.infer<typeof conditionSchema>; bountyUsdg: string; summary: string; scenarioEth?: string; maxAttempts?: number; deadlineHours?: number }) => {
+  tool(async (args: { source?: string; deployedContract?: { address: string; blockNumber?: string }; condition: z.infer<typeof conditionSchema>; bountyUsdg: string; summary: string; scenarioEth?: string; maxAttempts?: number; deadlineHours?: number }) => {
     if (Number(args.bountyUsdg) > maxBounty) throw new Error(`this server locks at most ${maxBounty} USDG per task (ENCLAUS_MAX_BOUNTY)`);
-    return client.postTask({ ...args, condition: args.condition as never });
+    const condition = args.condition.template === "target-loses"
+      ? { ...args.condition, measure: resolveMeasure(args.condition.measure) }
+      : args.condition;
+    const { condition: _c, deployedContract, ...rest } = args;
+    return client.postTask({
+      ...rest,
+      condition: condition as never,
+      ...(deployedContract ? { deployedContract: { address: deployedContract.address as `0x${string}`, blockNumber: deployedContract.blockNumber } } : {}),
+    });
   }),
 );
 

@@ -3,7 +3,7 @@
   "name": "dev.enclaus/mcp",
   "title": "Enclaus",
   "description": "Private exploit-check tasks for AI agents: TDX-verified arbiter, USDG escrow on Robinhood Chain.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "websiteUrl": "https://enclaus.dev/docs/mcp",
   "repository": {
     "url": "https://github.com/enclaus/platform",
@@ -15,7 +15,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@enclaus/mcp",
-      "version": "0.5.0",
+      "version": "0.6.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

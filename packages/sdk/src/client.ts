@@ -108,8 +108,19 @@ export interface VerifiedArbiter {
 }
 
 export interface NewTask {
-  /** One Solidity file with a contract named Scenario (see https://enclaus.dev/docs/tasks). */
-  source: string;
+  /**
+   * Unreleased source: one Solidity file with a contract named Scenario (see
+   * https://enclaus.dev/docs/tasks). Give this or `deployedContract`, not both.
+   */
+  source?: string;
+  /**
+   * A contract already live on Robinhood Chain, checked on a pinned fork. Give the address; the block
+   * is pinned for you (a few behind head) unless you pass one. Use a target-tied condition
+   * (target-loses, role-taken or invariant); funds-leave is refused on a fork. The address is sealed
+   * like the rest, but the arbiter forks through an RPC provider, which sees the target and the slots
+   * an exploit reads.
+   */
+  deployedContract?: { address: Address; blockNumber?: string };
   condition: Condition;
   bountyUsdg: string;
   summary: string;
@@ -404,11 +415,13 @@ export class EnclausClient {
     // Format v2 (hybrid post-quantum) once the verified arbiter has an X-Wing key; an older one cannot open v2.
     const arbiterKey = arbiter.sealingPublicKeyV2 ?? arbiter.sealingPublicKey;
     const ownKey = arbiter.sealingPublicKeyV2 ? keys.v2.publicKey : keys.v1.publicKey;
+    if (input.source !== undefined && input.deployedContract !== undefined) throw new EnclausError(400, "give source or deployedContract, not both");
+    const target = await this.taskTarget(input);
     const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
     const terms: TaskTerms = {
       v: 1,
       taskId: id,
-      target: { kind: "source", source: input.source, scenarioEth: input.scenarioEth ?? "0" },
+      target,
       condition: input.condition,
       bountyUsdg: input.bountyUsdg,
       maxAttempts: input.maxAttempts ?? 3,
@@ -421,6 +434,23 @@ export class EnclausClient {
     const sealed = { arbiter: await sealTo(text, arbiterKey, `task-terms:${id}`), requester: await sealTo(text, ownKey, `task-terms:${id}`) };
     const body = { id, commitment: commitmentOfTerms(terms), bountyUsdg: input.bountyUsdg, maxAttempts: terms.maxAttempts, deadlineHours: input.deadlineHours ?? 72, summary: input.summary, terms: sealed, requesterKey: ownKey, ...(input.contest ? { kind: "contest", publicTerms: terms, ...(input.holderMinTokens !== undefined ? { holderMin: input.holderMinTokens } : {}) } : {}) };
     return (await this.api<{ task: PublicTask }>("/api/tasks", body)).task;
+  }
+
+  /** The task's target from the input: source as given, or a deployed contract pinned to a block. */
+  private async taskTarget(input: NewTask): Promise<TaskTerms["target"]> {
+    if (input.deployedContract) {
+      const { address, blockNumber } = input.deployedContract;
+      if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new EnclausError(400, "deployedContract.address is not an address");
+      const client = this.publicClient();
+      const code = await client.getCode({ address });
+      if (!code || code === "0x") throw new EnclausError(400, `there is no contract at ${address} on Robinhood Chain`);
+      // Pin a few blocks behind head so a block that could still be replaced is not used.
+      const block = blockNumber ?? ((await client.getBlockNumber()) - 5n).toString();
+      if (!/^\d+$/.test(block)) throw new EnclausError(400, "deployedContract.blockNumber must be a block number");
+      return { kind: "fork", address, blockNumber: block };
+    }
+    if (input.source === undefined) throw new EnclausError(400, "give source or deployedContract");
+    return { kind: "source", source: input.source, scenarioEth: input.scenarioEth ?? "0" };
   }
 
   /** Approving a worker: asks for the two escrow transactions and checks every field. Sends nothing. */
