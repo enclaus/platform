@@ -53,6 +53,7 @@ Use a wallet made for the agent, holding only what it may spend: some ETH for ga
 | `enclaus_post_task` | Seal and post a task, against your source or a contract already live on Robinhood Chain (by address). No money moves |
 | `enclaus_lock` | Approve the worker who asked and lock the bounty. **Two calls** |
 | `enclaus_refund` | After the deadline, return the bounty. **Two calls** |
+| `enclaus_check_contract` | Check a live contract by address before you swap, approve or deposit. Free, no wallet. Returns a verdict (`exploit-found` / `none-found` / `could-not-check`) and `limits`. A clean result is not proof the contract is safe |
 | `enclaus_free_scan` | A free Kestrel scan for a token holder, with this wallet's holder pass. Never pays: without free scans left it says why and returns the paid offer |
 
 ## Money safety
@@ -98,6 +99,17 @@ const task = await enclaus.postTask({
 ```
 
 In the MCP server the same task is `enclaus_post_task` with `deployedContract: { address }` and a `measure` of `{ kind: "v4Position", poolManager, poolId, tickLower, tickUpper }`, which builds the slot for you.
+
+Before a transaction, an agent can check a live contract by address (free, no wallet):
+
+```js
+const check = await enclaus.scanAddress("0x…");   // the contract you are about to use
+// check.checked === false  -> could not check (unverified, multi-file, or busy)
+// check.found === true      -> Kestrel wrote a working exploit; treat as unsafe
+// check.found === false     -> nothing found this pass; NOT proof the contract is safe
+```
+
+In the MCP server this is the `enclaus_check_contract` tool. A clean result is not an audit and does not prove the contract is safe; only single-file verified contracts (OpenZeppelin imports fine) can be checked by address.
 
 Token holders: `steer()`, `steerVote(choice)`, `holderPass()`, `freeScan({ source })`.
 

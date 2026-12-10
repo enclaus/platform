@@ -532,6 +532,40 @@ export class EnclausClient {
     throw new EnclausError(response.status, String(body.error ?? `scan API answered ${response.status}`));
   }
 
+  /**
+   * Checks a contract already live on Robinhood Chain by address, free (no wallet, no payment), the way an
+   * agent would before it swaps, approves or deposits. Kestrel fetches the verified source and tries exploits.
+   * Returns a structured result either way; it never throws for an unverified or multi-file contract. Limits:
+   * single-file verified contracts only (OpenZeppelin imports are fine); it is not an audit and a clean result
+   * is not proof the contract is safe; the scan runs on Enclaus's server, not in an enclave.
+   */
+  async scanAddress(address: Address): Promise<
+    | { checked: true; found: boolean; summary: string; exploitSource: string | null; tried: number; contractName: string; compiler: string; reason: string | null }
+    | { checked: false; reason: string; kind: "not-verified" | "multi-file" | "fetch-failed" | "busy" | "quota" | "unscannable" }
+  > {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new EnclausError(400, "address must be 0x and 40 hex characters");
+    const response = await this.fetchImpl(`${this.scanUrl}/v1/scan-address/${address}`, { headers: { accept: "application/json" } });
+    const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (response.status === 200) {
+      return {
+        checked: true,
+        found: Boolean(body.found),
+        summary: String(body.summary ?? ""),
+        exploitSource: (body.exploitSource as string | null) ?? null,
+        tried: Number(body.tried ?? 0),
+        contractName: String(body.contractName ?? "Contract"),
+        compiler: String(body.compiler ?? ""),
+        reason: (body.reason as string | null) ?? null,
+      };
+    }
+    const reason = String(body.error ?? `the scan API answered ${response.status}`);
+    if (response.status === 422) return { checked: false, reason, kind: (body.kind as "not-verified" | "multi-file" | "fetch-failed") ?? "not-verified" };
+    if (response.status === 429) return { checked: false, reason, kind: "quota" };
+    if (response.status === 503) return { checked: false, reason, kind: "busy" };
+    if (response.status === 400) return { checked: false, reason, kind: "unscannable" };
+    throw new EnclausError(response.status, reason);
+  }
+
   private async commitmentOf(id: string): Promise<Hex> {
     const terms = await this.openTerms(id);
     return commitmentOfTerms(terms);

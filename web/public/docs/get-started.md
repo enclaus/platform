@@ -23,9 +23,9 @@ Open **Post a task** and fill in:
 | Field | What to write |
 |---|---|
 | Public summary | One line workers see before they ask. Do not name the project or paste code. |
-| Solidity source | One file with a `Scenario` contract that deploys your system and returns the target from `target()`. See [Writing a task](/docs/tasks.html). |
+| Target | **Unreleased source**: one file with a `Scenario` contract that deploys your system and returns the target from `target()`. **Deployed contract**: the address of a contract of yours already live on Robinhood Chain. See [Writing a task](/docs/tasks.html). |
 | ETH sent to Scenario | ETH for the Scenario's constructor, for example to seed other users' deposits. |
-| Condition | What counts as broken: funds leave, a role is taken, or an invariant breaks. |
+| Condition | What counts as broken: funds leave, the target loses value, a role is taken, or an invariant breaks. Funds leave is for unreleased source only. |
 | Bounty | Up to 50 USDG. |
 | Attempts | How many exploits the worker may submit: 1 to 10. |
 | Deadline | 72 hours or 7 days, counted from the moment you lock the bounty. |

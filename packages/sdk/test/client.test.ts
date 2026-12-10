@@ -192,6 +192,25 @@ describe("EnclausClient", () => {
     await expect(me.prepareLock(task.id)).rejects.toThrow(/payee/);
   });
 
+  it("checks a contract by address: a found exploit, a clean pass, and an unverified/multi-file contract", async () => {
+    const SCAN = "https://scan.test";
+    const scanFetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u === `${SCAN}/v1/scan-address/0x0000000000000000000000000000000000000001`) return new Response(JSON.stringify({ found: true, summary: "Exploitable. ...", exploitSource: "contract Exploit {}", tried: 3, address: "0x…", contractName: "Vault", compiler: "0.8.24", reason: null }), { headers: { "content-type": "application/json" } });
+      if (u === `${SCAN}/v1/scan-address/0x0000000000000000000000000000000000000002`) return new Response(JSON.stringify({ found: false, summary: "No working exploit found. ... not an audit ...", exploitSource: null, tried: 20, contractName: "Token", compiler: "0.8.24", reason: "no candidate made the condition true" }), { headers: { "content-type": "application/json" } });
+      if (u === `${SCAN}/v1/scan-address/0x0000000000000000000000000000000000000003`) return new Response(JSON.stringify({ error: "this contract is verified across 28 files", kind: "multi-file" }), { status: 422, headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    }) as typeof fetch;
+    const me = new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), baseUrl: BASE, scanUrl: SCAN, publishedBuildsUrl: PUBLISHED, fetchImpl: scanFetch, verifyQuote: async () => fake.quoteCheck });
+    const found = await me.scanAddress("0x0000000000000000000000000000000000000001");
+    expect(found).toMatchObject({ checked: true, found: true, contractName: "Vault", tried: 3 });
+    const clean = await me.scanAddress("0x0000000000000000000000000000000000000002");
+    expect(clean).toMatchObject({ checked: true, found: false });
+    const multi = await me.scanAddress("0x0000000000000000000000000000000000000003");
+    expect(multi).toEqual({ checked: false, reason: "this contract is verified across 28 files", kind: "multi-file" });
+    await expect(me.scanAddress("0x12" as never)).rejects.toThrow(/40 hex/);
+  });
+
   it("reports HTTP errors with their status", async () => {
     await expect(client().task("0000000000000000")).rejects.toBeInstanceOf(EnclausError);
   });

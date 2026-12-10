@@ -22,7 +22,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, type Measure, PILOT_MAX_BOUNTY_USDG, v4PositionLiquiditySlot } from "@enclaus/sdk";
 
-const VERSION = "0.6.0";
+const VERSION = "0.7.0";
 
 function loadKey(): `0x${string}` {
   const raw = (process.env.ENCLAUS_PRIVATE_KEY ?? (process.env.ENCLAUS_KEY_FILE ? readFileSync(process.env.ENCLAUS_KEY_FILE, "utf8") : "")).trim();
@@ -122,6 +122,41 @@ server.registerTool(
     },
   },
   tool(async ({ source, scenarioEth }) => client.freeScan({ source, scenarioEth })),
+);
+
+server.registerTool(
+  "enclaus_check_contract",
+  {
+    title: "Check a contract before you use it",
+    description:
+      "Before this agent swaps, approves or deposits into a contract already live on Robinhood Chain, call this with its address for a quick exploit check. Free, no wallet, no payment. Kestrel fetches the verified source and tries exploits on a fresh chain. Returns a verdict you can act on: `exploit-found` (Kestrel wrote an exploit that drains or breaks it — treat as unsafe), `none-found` (nothing found this pass — NOT proof it is safe), or `could-not-check` (unverified, multi-file, or busy). ALWAYS read the `limits`: this is not an audit, a clean result does not prove the contract is safe, scans run on Enclaus\'s server (not an enclave), and only single-file verified contracts (OpenZeppelin imports fine) can be checked by address.",
+    inputSchema: { address: z.string().regex(/^0x[0-9a-fA-F]{40}$/).describe("The contract address on Robinhood Chain") },
+    annotations: { readOnlyHint: true },
+  },
+  tool(async ({ address }: { address: string }) => {
+    const scan = await client.scanAddress(address as `0x${string}`);
+    const limits = [
+      "This is not an audit.",
+      "A result with no exploit is NOT proof the contract is safe; other bugs or other ways to break it may exist.",
+      "Scans run on Enclaus's server, not in an enclave.",
+      "Only single-file verified contracts can be checked by address (OpenZeppelin imports are fine); multi-file contracts are refused.",
+    ];
+    if (!scan.checked) {
+      return { address, verdict: "could-not-check", notProofSafe: true, reason: scan.reason, why: scan.kind, summary: `Could not check ${address}: ${scan.reason}`, limits };
+    }
+    return {
+      address,
+      contract: scan.contractName,
+      verdict: scan.found ? "exploit-found" : "none-found",
+      notProofSafe: true,
+      exploitFound: scan.found,
+      summary: scan.summary,
+      candidatesTried: scan.tried,
+      exploit: scan.found ? scan.exploitSource : null,
+      reason: scan.reason,
+      limits,
+    };
+  }),
 );
 
 server.registerTool(
