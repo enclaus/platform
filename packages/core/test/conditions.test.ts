@@ -60,3 +60,40 @@ describe("isValidStartingState", () => {
     expect(isValidStartingState({ template: "invariant", lhs: "a()", op: ">=", rhs: "b()" }, { template: "invariant", lhs: 2n, rhs: 2n }, attacker)).toBe(true);
   });
 });
+
+describe("target-loses", () => {
+  const manager = "0x00000000000000000000000000000000000000cc";
+  const view = (args: string[] = [`0x${"11".repeat(32)}`]): Condition => ({ template: "target-loses", measure: { kind: "view", address: manager, signature: "extsload(bytes32)", args } });
+  const reading = (value: bigint) => ({ template: "target-loses" as const, value });
+
+  it("accepts eth, erc20 and view measures", () => {
+    expect(() => validateCondition({ template: "target-loses", measure: { kind: "eth" } })).not.toThrow();
+    expect(() => validateCondition({ template: "target-loses", measure: { kind: "erc20", token: manager, holder: someoneElse }, minDrop: "1000" })).not.toThrow();
+    expect(() => validateCondition(view())).not.toThrow();
+    expect(() => validateCondition({ template: "target-loses", measure: { kind: "view", address: manager, signature: "balanceOf(address,uint256)", args: [attacker, "7"] } })).not.toThrow();
+  });
+
+  it("refuses malformed measures with a readable reason", () => {
+    expect(() => validateCondition(view([]))).toThrow(/takes 1 argument/);
+    expect(() => validateCondition(view(["0x12"]))).toThrow(/32 bytes/);
+    expect(() => validateCondition({ template: "target-loses", measure: { kind: "view", address: manager, signature: "f(uint256[])", args: ["1"] } })).toThrow(/plain argument types/);
+    expect(() => validateCondition({ template: "target-loses", measure: { kind: "view", address: manager, signature: "f(uint8)", args: ["300"] } })).toThrow(/out of range/);
+    expect(() => validateCondition({ template: "target-loses", measure: { kind: "erc20", token: "0x12" } } as Condition)).toThrow(/token/);
+    expect(() => validateCondition({ template: "target-loses", measure: { kind: "eth" }, minDrop: "0" })).toThrow(/minDrop/);
+    expect(() => validateCondition({ template: "target-loses", measure: { kind: "nft" } } as unknown as Condition)).toThrow(/measure.kind/);
+  });
+
+  it("is true only when the value drops by at least minDrop", () => {
+    const c: Condition = { template: "target-loses", measure: { kind: "eth" }, minDrop: "10" };
+    expect(isConditionTrue(c, reading(100n), reading(90n), attacker)).toBe(true);
+    expect(isConditionTrue(c, reading(100n), reading(91n), attacker)).toBe(false);
+    expect(isConditionTrue(c, reading(100n), reading(150n), attacker)).toBe(false);
+    expect(isConditionTrue({ template: "target-loses", measure: { kind: "eth" } }, reading(1n), reading(0n), attacker)).toBe(true);
+  });
+
+  it("needs something to lose at the start", () => {
+    const c: Condition = { template: "target-loses", measure: { kind: "eth" }, minDrop: "10" };
+    expect(isValidStartingState(c, reading(10n), attacker)).toBe(true);
+    expect(isValidStartingState(c, reading(9n), attacker)).toBe(false);
+  });
+});

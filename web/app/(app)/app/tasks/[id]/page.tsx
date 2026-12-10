@@ -16,7 +16,7 @@ import { participationOf, participationText, withLegacy } from "@/lib/participan
 import { proofEligible } from "@/lib/proof";
 import { currentWallet } from "@/lib/session";
 import { tokenBuyUrl } from "@/lib/token";
-import { EXPLORER, HOLD_HOURS, deadlineText, shortAddress, usdg } from "@/lib/task-view";
+import { EXPLORER, HOLD_HOURS, deadlineText, shortAddress, termsText, usdg } from "@/lib/task-view";
 
 export const metadata: Metadata = { title: "Task" };
 export const dynamic = "force-dynamic";
@@ -145,7 +145,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
                   {held.balance !== null ? `, which holds ${usdg(held.balance)} right now` : ""}. It is locked for the winner right after a win.
                 </p>
               ) : null}
-              <pre className="sealed-view">{`condition: ${JSON.stringify(publicTerms.condition)}\nscenario:  ${publicTerms.target.kind === "source" ? `${publicTerms.target.scenarioEth} ETH` : publicTerms.target.address}\n\n${publicTerms.target.kind === "source" ? publicTerms.target.source : ""}`}</pre>
+              <pre className="sealed-view">{termsText({ condition: publicTerms.condition, target: publicTerms.target })}</pre>
             </section>
           ) : null}
           <div className="section-title"><h2>{contest ? "Entries" : "Attempts"}</h2><span>{contest ? `${attempts.length} so far` : `${task.attempts_used} of ${task.max_attempts}`}</span></div>

@@ -60,6 +60,11 @@ export function describeCondition(condition: Condition): string {
       return `target.${condition.getter} returns the Exploit contract's address after run()`;
     case "invariant":
       return `target.${condition.lhs} ${condition.op} target.${condition.rhs} no longer holds after run()`;
+    case "target-loses": {
+      const m = condition.measure;
+      const what = m.kind === "eth" ? `the ETH balance of ${m.holder ?? "the target"}` : m.kind === "erc20" ? `the balance of token ${m.token} held by ${m.holder ?? "the target"}` : `the uint256 returned by ${m.address}.${m.signature} with (${(m.args ?? []).join(", ")})`;
+      return `${what} goes down by at least ${condition.minDrop ?? "1"} after run()`;
+    }
   }
 }
 

@@ -1,7 +1,7 @@
 "use client";
 // The browser wallet (any EIP-1193 wallet), without a wallet library. Every transaction goes to
 // Robinhood Chain (4663): the wallet is asked to switch first, and refused if it cannot.
-import { type Address, type EIP1193Provider, type Hex, createWalletClient, custom, defineChain } from "viem";
+import { type Address, type EIP1193Provider, type Hex, createPublicClient, createWalletClient, custom, defineChain } from "viem";
 
 export const ROBINHOOD_CHAIN = defineChain({
   id: 4663,
@@ -40,6 +40,23 @@ export async function sendOnRobinhood(expected: Address, tx: { to: Address; data
     }
   }
   return client.sendTransaction({ account, to: tx.to, data: tx.data, value: tx.value });
+}
+
+/**
+ * Reads Robinhood Chain through the wallet's own RPC (asks the wallet to switch first). Used where the
+ * question itself is sealed (which contract a task targets): it never goes to our server.
+ */
+export async function readOnRobinhood() {
+  const ethereum = provider();
+  const wallet = createWalletClient({ chain: ROBINHOOD_CHAIN, transport: custom(ethereum) });
+  if ((await wallet.getChainId()) !== ROBINHOOD_CHAIN.id) {
+    try {
+      await wallet.switchChain({ id: ROBINHOOD_CHAIN.id });
+    } catch {
+      throw new WalletError("Switch your wallet to Robinhood Chain (chain id 4663). If it is not listed, add it in the wallet first.");
+    }
+  }
+  return createPublicClient({ chain: ROBINHOOD_CHAIN, transport: custom(ethereum) });
 }
 
 /** A readable message for wallet and network errors. */

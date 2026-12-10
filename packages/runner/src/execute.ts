@@ -17,7 +17,7 @@ import {
   parseEther,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { type Condition, type ConditionReading, isConditionTrue, isValidStartingState } from "@enclaus/core";
+import { type Condition, type ConditionReading, isConditionTrue, isValidStartingState, measureCalldata } from "@enclaus/core";
 import type { Artifact } from "./compile.ts";
 import { startChain } from "./tools.ts";
 
@@ -78,6 +78,13 @@ export async function executeRunMulti(target: TargetSpec, exploit: Artifact, con
     const testClient = createTestClient({ chain: viemChain, transport, mode: "anvil" });
     const deployer = createWalletClient({ chain: viemChain, transport, account: privateKeyToAccount(DEPLOYER_KEY) });
     const attacker = createWalletClient({ chain: viemChain, transport, account: privateKeyToAccount(ATTACKER_KEY) });
+    if (target.kind === "fork") {
+      // A fork mines on wall-clock time by default, so two runs would see different block times.
+      // Pin them: the first new block is the forked block's time + 1 s, then 1 s per block.
+      const forked = await publicClient.getBlock({ blockNumber: target.blockNumber });
+      await testClient.setNextBlockTimestamp({ timestamp: forked.timestamp + 1n });
+      await testClient.setBlockTimestampInterval({ interval: 1 });
+    }
 
     // 1. The target: deploy the requester's scenario, or use the forked contract.
     let targetAddress: Address;
@@ -177,5 +184,21 @@ async function readCondition(client: PublicClient, condition: Condition, target:
         lhs: (await view(condition.lhs, "uint256")) as bigint,
         rhs: (await view(condition.rhs, "uint256")) as bigint,
       };
+    case "target-loses": {
+      const measure = condition.measure;
+      if (measure.kind === "eth") return { template: "target-loses", value: await client.getBalance({ address: measure.holder ?? target }) };
+      if (measure.kind === "erc20") {
+        const balance = await client.readContract({
+          address: measure.token,
+          abi: parseAbi(["function balanceOf(address) view returns (uint256)"]),
+          functionName: "balanceOf",
+          args: [measure.holder ?? target],
+        });
+        return { template: "target-loses", value: balance };
+      }
+      const { data } = await client.call({ to: measure.address, data: measureCalldata(measure) });
+      if (!data || data.length < 66) throw new Error(`measure ${measure.signature} returned no uint256`);
+      return { template: "target-loses", value: BigInt(data.slice(0, 66)) };
+    }
   }
 }

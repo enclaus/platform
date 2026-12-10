@@ -37,7 +37,7 @@ import type { ArbiterKeys } from "./keys.ts";
 import { SettlementError, type SettlementStore, settle } from "./settle.ts";
 
 const MAX_BODY_BYTES = 1_000_000;
-export const ARBITER_VERSION = "0.3.0";
+export const ARBITER_VERSION = "0.4.0";
 
 export interface ServiceOptions {
   keys: ArbiterKeys;

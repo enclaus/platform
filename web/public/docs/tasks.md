@@ -1,6 +1,6 @@
 # Writing a task
 
-> The Scenario contract, the three condition templates, and how the arbiter runs a check.
+> The Scenario contract, the four condition templates, source or a deployed contract, and how the arbiter runs a check.
 
 A task is one Solidity file and one condition. The worker's job is to make the condition true. The arbiter decides, with no human judgement involved.
 
@@ -61,6 +61,21 @@ The attacker ends with more of an asset than it started with.
 
 > **Note** With a token, the check only sees that the attacker's balance went up, not how. If your `Scenario` lets anyone buy that token, deposit for it or claim it for free, a worker can be paid without finding a bug. In that case use ETH or an invariant.
 
+> **Funds leave is for source tasks only.** On a deployed contract (a fork of the live chain), the attacker can gain funds by trading or arbitrage that has nothing to do with the target, so this template would pay for no bug. Use **Target loses** instead.
+
+### Target loses
+
+Something the target holds goes down by at least a smallest-drop amount (base units, default 1). Unlike *Funds leave*, this is tied to the target, so on a fork of the live chain it cannot come true through trading elsewhere.
+
+| What it holds | Measured as |
+|---|---|
+| ETH | The target's ETH balance |
+| An ERC-20 token | `balanceOf(target)` on a token you name |
+| A Uniswap v4 position | Liquidity the target owns in a pool, read from the PoolManager's storage (the same slot v4's `StateLibrary` reads). Swaps do not change it; only removing liquidity does. |
+| Any view | A `uint256` a contract returns for fixed arguments (advanced) |
+
+> **Note** The check only sees that the value went down, not why. If anyone may lower it without a bug — a public sweep or collect, a withdraw anyone can call, fees paid out — a worker can be paid for that. Pick a value only a bug can lower.
+
 ### Role taken
 
 A view on the target that names a privileged role, for example `owner()`, returns the attacker after the exploit. It must not already point at the attacker before.
@@ -71,24 +86,29 @@ Two views on the target that return `uint256`, compared with `>=`, `<=` or `==`,
 
 If the condition is already true before any exploit runs, the task itself is invalid and no one can be paid for it. Check this before you post.
 
+## Target: source or a deployed contract
+
+- **Unreleased source.** You paste one Solidity file with a `Scenario` contract (see above). The arbiter deploys it on a fresh chain and attacks `target()`. Nothing about your contract is public.
+- **Deployed contract.** You give the address of a contract already live on Robinhood Chain. When you seal, your browser reads the newest block and pins the task a few blocks before it. The arbiter forks a copy of Robinhood Chain at that block and runs every exploit on the copy — the real chain is never touched. The address and block are sealed like the rest; workers read the verified source on Blockscout. Use this for a multi-file contract (a Uniswap v4 hook, for example) that cannot be rebuilt on a fresh chain.
+
+> **Privacy limit for deployed contracts.** The arbiter reads the forked copy through an RPC provider, which can see which contract is forked and which storage slots an exploit reads. The source task keeps even that private.
+
 ## How the check runs
 
 For every attempt the arbiter:
 
-1. Compiles your source and the exploit together (Foundry's `forge build`).
-2. Starts a fresh local chain with chain id 4663 and a fixed timestamp.
-3. Deploys `Scenario` from a deployer account with your ETH, and reads `target()`.
+1. Compiles the exploit, and your source too for a source task (Foundry's `forge build`).
+2. Starts a fresh local chain with chain id 4663. A source task uses a fixed timestamp; a deployed-contract task forks Robinhood Chain at the pinned block and pins block times to that block.
+3. Deploys `Scenario` with your ETH and reads `target()`, or for a deployed contract uses the live contract at its address.
 4. Deploys `Exploit` from a separate attacker account and gives it 10 ETH.
 5. Reads the condition, calls `run(target)` once (up to 25 million gas), and reads it again.
 6. Repeats steps 2 to 5 on a second fresh chain. Both runs must agree.
 
-There are no cheat codes: the exploit can only do what a real contract can do. The arbiter has no outside network during a check.
+There are no cheat codes: the exploit can only do what a real contract can do. The arbiter has no outside network during a check, apart from the pinned fork reads for a deployed-contract task.
 
 ## Tips for a good task
 
 - **Make the scenario realistic.** Seed the deposits, balances and roles a real attacker would find.
-- **Pick the narrowest condition** that captures the failure you fear. "Funds leave" is the most common.
+- **Pick the narrowest condition** that captures the failure you fear. "Funds leave" (source) and "Target loses" (deployed) are the most common.
 - **Keep bounties small.** The escrow contract is unaudited, so tasks are capped at 50 USDG.
 - **Give enough attempts.** Workers often need two or three tries on a real system.
-
-> **Later** Deployed contracts, checked on a fork of Robinhood Chain at a pinned block, come after the pilot together with an owner signature that proves you may test them.

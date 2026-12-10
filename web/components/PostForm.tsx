@@ -4,17 +4,22 @@
 // summary and the commitment. No money moves: the bounty is locked when you approve a worker.
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import type { Address } from "viem";
-import { type ArbiterAttestationDoc, type Condition, type TaskTerms, commitmentOfTerms, randomSalt, sealTo, validateTerms } from "@enclaus/core";
+import { type Address, type Hex, isAddress } from "viem";
+import { type ArbiterAttestationDoc, type Condition, type Measure, type TaskTerms, commitmentOfTerms, randomSalt, sealTo, v4PositionLiquiditySlot, validateTerms } from "@enclaus/core";
 import { callApi } from "@/lib/client/api";
 import { sealingPlan, unlockKey } from "@/lib/client/keys";
-import { errorText } from "@/lib/client/wallet";
+import { errorText, readOnRobinhood } from "@/lib/client/wallet";
 import { type PrefillFrom, takePrefill, withScenarioStarter } from "@/lib/task-prefill";
 import { usdg } from "@/lib/task-view";
 import { BrowserCheckLine, useBrowserVerify } from "./BrowserVerify";
 import { Select } from "./Select";
 
 type Template = Condition["template"];
+type TargetKind = "source" | "fork";
+type MeasureKind = "eth" | "erc20" | "v4" | "view";
+const EXPLORER = "https://robinhoodchain.blockscout.com";
+/** Blocks back from the newest when pinning a fork, so a fresh block that could still be replaced is not used. */
+const PIN_MARGIN = 5n;
 interface Arbiter {
   mode: string;
   signer: string;
@@ -41,6 +46,8 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
   const [arbiterError, setArbiterError] = useState<string | null>(null);
 
   const [summary, setSummary] = useState(preset.summary ?? "");
+  const [targetKind, setTargetKind] = useState<TargetKind>("source");
+  const [forkAddress, setForkAddress] = useState("");
   const [source, setSource] = useState("");
   const [scenarioEth, setScenarioEth] = useState(preset.scenarioEth ?? "0");
   const [template, setTemplate] = useState<Template>(preset.template ?? "funds-leave");
@@ -50,6 +57,18 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
   const [lhs, setLhs] = useState("totalAssets()");
   const [op, setOp] = useState<">=" | "<=" | "==">(">=");
   const [rhs, setRhs] = useState("totalSupply()");
+  // target-loses
+  const [measureKind, setMeasureKind] = useState<MeasureKind>("eth");
+  const [measureToken, setMeasureToken] = useState("");
+  const [poolManager, setPoolManager] = useState("");
+  const [poolId, setPoolId] = useState("");
+  const [tickLower, setTickLower] = useState("");
+  const [tickUpper, setTickUpper] = useState("");
+  const [positionSalt, setPositionSalt] = useState("");
+  const [viewAddress, setViewAddress] = useState("");
+  const [viewSignature, setViewSignature] = useState("");
+  const [viewArgs, setViewArgs] = useState("");
+  const [minDrop, setMinDrop] = useState("1");
   const [bounty, setBounty] = useState(preset.bounty ?? "10");
   const [maxAttempts, setMaxAttempts] = useState(preset.attempts ?? 3);
   const [deadlineHours, setDeadlineHours] = useState(72);
@@ -80,11 +99,23 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
     setHandoff(prefill.from);
   }, []);
 
+  // On a deployed contract, "funds leave" could pay for trading gains elsewhere (validateTerms refuses it): switch away.
+  useEffect(() => {
+    if (targetKind === "fork" && template === "funds-leave") setTemplate("target-loses");
+  }, [targetKind, template]);
+
+  const measure: Measure | string = useMemo(() => measureFrom({ measureKind, measureToken, poolManager, poolId, tickLower, tickUpper, positionSalt, forkAddress, targetKind, viewAddress, viewSignature, viewArgs }),
+    [measureKind, measureToken, poolManager, poolId, tickLower, tickUpper, positionSalt, forkAddress, targetKind, viewAddress, viewSignature, viewArgs]);
+
   const condition: Condition = useMemo(() => {
     if (template === "role-taken") return { template, getter: getter.trim() };
     if (template === "invariant") return { template, lhs: lhs.trim(), op, rhs: rhs.trim() };
+    if (template === "target-loses") {
+      const drop = minDrop.trim();
+      return { template, measure: typeof measure === "string" ? { kind: "eth" } : measure, ...(drop && drop !== "1" ? { minDrop: drop } : {}) };
+    }
     return { template, asset: assetKind === "eth" ? { kind: "eth" } : { kind: "erc20", address: tokenAddress.trim() as Address } };
-  }, [template, getter, lhs, op, rhs, assetKind, tokenAddress]);
+  }, [template, getter, lhs, op, rhs, assetKind, tokenAddress, measure, minDrop]);
 
   const bountyNumber = Number(bounty);
   const bountyOk = /^\d+(\.\d{1,6})?$/.test(bounty) && bountyNumber > 0 && bountyNumber <= MAX_BOUNTY;
@@ -102,10 +133,26 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
     }
     if (!bountyOk) return setError(`The bounty must be more than 0 and at most ${MAX_BOUNTY} USDG, with up to 6 decimals.`);
     // A task nobody can solve would lock the bounty until the deadline: refuse the clear case.
-    if (template === "funds-leave" && assetKind === "eth" && !(Number(scenarioEth) > 0)) {
+    if (template === "target-loses" && typeof measure === "string") return setError(measure);
+    if (targetKind === "fork" && !isAddress(forkAddress.trim())) return setError("Enter the deployed contract's address (0x and 40 hex characters).");
+    if (targetKind === "source" && template === "funds-leave" && assetKind === "eth" && !(Number(scenarioEth) > 0)) {
       return setError('"Funds leave (ETH)" needs ETH in the scenario: with 0 ETH there is nothing to take, so no worker can ever solve it. Set "ETH sent to Scenario on deploy", or pick another condition.');
     }
     try {
+      // A deployed contract is pinned to a block now, read through the wallet's own RPC (the address is sealed:
+      // it never goes to our server). The arbiter forks Robinhood Chain at exactly this block.
+      let target: TaskTerms["target"];
+      if (targetKind === "fork") {
+        setBusy("Reading Robinhood Chain in your wallet");
+        const chain = await readOnRobinhood();
+        const address = forkAddress.trim() as Address;
+        const code = await chain.getCode({ address });
+        if (!code || code === "0x") throw new Error(`There is no contract at ${address} on Robinhood Chain.`);
+        const block = (await chain.getBlockNumber()) - PIN_MARGIN;
+        target = { kind: "fork", address, blockNumber: block.toString() };
+      } else {
+        target = { kind: "source", source, scenarioEth: scenarioEth.trim() || "0" };
+      }
       setBusy("Unlocking your sealing key in the wallet");
       const keys = await unlockKey(wallet);
       // Format v2 (hybrid post-quantum) when the arbiter has an X-Wing key, else v1.
@@ -114,7 +161,7 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
       const terms: TaskTerms = {
         v: 1,
         taskId: id,
-        target: { kind: "source", source, scenarioEth: scenarioEth.trim() || "0" },
+        target,
         condition,
         bountyUsdg: bounty,
         maxAttempts,
@@ -162,9 +209,27 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
         <section className="block">
           <div className="block__head"><h2>Target</h2><span>Must be yours</span></div>
           <div className="segmented" role="group" aria-label="Target kind">
-            <button type="button" aria-pressed="false" disabled title="Coming later">Deployed contract (later)</button>
-            <button type="button" aria-pressed="true">Unreleased source</button>
+            <button type="button" aria-pressed={targetKind === "fork"} onClick={() => setTargetKind("fork")}>Deployed contract</button>
+            <button type="button" aria-pressed={targetKind === "source"} onClick={() => setTargetKind("source")}>Unreleased source</button>
           </div>
+          {targetKind === "fork" ? (
+            <div className="fields">
+              <div className="field field--wide">
+                <label htmlFor="fork-address">Contract address on Robinhood Chain</label>
+                <input id="fork-address" className="mono" value={forkAddress} onChange={(e) => setForkAddress(e.target.value)} placeholder="0x…" spellCheck={false} required />
+              </div>
+              {isAddress(forkAddress.trim()) ? (
+                <p className="hint field--wide">
+                  Workers read its verified source on <a className="tx-link" href={`${EXPLORER}/address/${forkAddress.trim()}?tab=contract`} target="_blank" rel="noreferrer">Blockscout</a>.
+                </p>
+              ) : null}
+              <p className="hint field--wide">
+                When you seal, your wallet reads the newest block and the task is pinned {PIN_MARGIN.toString()} blocks before it. The arbiter runs every
+                exploit on a copy of Robinhood Chain at that block, twice, and the real chain is never touched. The address is sealed like the rest.
+                Limit: the arbiter reads that copy through an RPC provider, which can see which contract and which storage the exploit reads.
+              </p>
+            </div>
+          ) : (
           <div className="fields">
             <div className="field field--wide">
               <label htmlFor="source">Solidity source</label>
@@ -180,8 +245,9 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
               <label htmlFor="scenario-eth">ETH sent to Scenario on deploy</label>
               <input id="scenario-eth" className="num" value={scenarioEth} onChange={(e) => setScenarioEth(e.target.value)} inputMode="decimal" />
             </div>
-            <p className="hint field--wide">Compiled with Solidity 0.8.24 or 0.7.6. Deployed contracts on a fork come later.</p>
+            <p className="hint field--wide">Compiled with Solidity 0.8.24 or 0.7.6. For a contract that is already live, use Deployed contract.</p>
           </div>
+          )}
         </section>
 
         <section className="block">
@@ -194,7 +260,8 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
                 value={template}
                 onChange={setTemplate}
                 options={[
-                  { value: "funds-leave", label: "Funds leave", description: "The attacker ends with more than it started with" },
+                  ...(targetKind === "source" ? [{ value: "funds-leave" as Template, label: "Funds leave", description: "The attacker ends with more than it started with" }] : []),
+                  { value: "target-loses", label: "Target loses", description: "Something the target holds goes down" },
                   { value: "role-taken", label: "Role taken", description: "A privileged role ends up with the attacker" },
                   { value: "invariant", label: "Invariant breaks", description: "A rule that held before stops holding" },
                 ]}
@@ -227,6 +294,81 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
                     a bug. In that case use ETH or an invariant.
                   </p>
                 ) : null}
+              </>
+            ) : null}
+            {template === "target-loses" ? (
+              <>
+                <div className="field">
+                  <label htmlFor="measure">What it holds</label>
+                  <Select<MeasureKind>
+                    id="measure"
+                    value={measureKind}
+                    onChange={setMeasureKind}
+                    options={[
+                      { value: "eth", label: "ETH", description: "The target's ETH balance" },
+                      { value: "erc20", label: "An ERC-20 token", description: "The target's balance of a token" },
+                      { value: "v4", label: "Uniswap v4 position", description: "Liquidity the target owns in a v4 pool" },
+                      { value: "view", label: "Any view", description: "A number a contract returns (advanced)" },
+                    ]}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="min-drop">Smallest drop that counts (base units)</label>
+                  <input id="min-drop" className="num" value={minDrop} onChange={(e) => setMinDrop(e.target.value)} inputMode="numeric" />
+                </div>
+                {measureKind === "erc20" ? (
+                  <div className="field field--wide">
+                    <label htmlFor="measure-token">Token address</label>
+                    <input id="measure-token" className="mono" value={measureToken} onChange={(e) => setMeasureToken(e.target.value)} placeholder="0x…" spellCheck={false} />
+                  </div>
+                ) : null}
+                {measureKind === "v4" ? (
+                  <>
+                    <div className="field field--wide">
+                      <label htmlFor="pool-manager">PoolManager address</label>
+                      <input id="pool-manager" className="mono" value={poolManager} onChange={(e) => setPoolManager(e.target.value)} placeholder="0x…" spellCheck={false} />
+                    </div>
+                    <div className="field field--wide">
+                      <label htmlFor="pool-id">Pool id (bytes32)</label>
+                      <input id="pool-id" className="mono" value={poolId} onChange={(e) => setPoolId(e.target.value)} placeholder="0x… (64 hex)" spellCheck={false} />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="tick-lower">Lower tick</label>
+                      <input id="tick-lower" className="num" value={tickLower} onChange={(e) => setTickLower(e.target.value)} inputMode="numeric" />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="tick-upper">Upper tick</label>
+                      <input id="tick-upper" className="num" value={tickUpper} onChange={(e) => setTickUpper(e.target.value)} inputMode="numeric" />
+                    </div>
+                    <div className="field field--wide">
+                      <label htmlFor="position-salt">Position salt (optional)</label>
+                      <input id="position-salt" className="mono" value={positionSalt} onChange={(e) => setPositionSalt(e.target.value)} placeholder="0x0… (empty = zero)" spellCheck={false} />
+                    </div>
+                    <p className="hint field--wide">The position owned by the target{targetKind === "fork" ? "" : " (your Scenario's target())"}: liquidity read from the PoolManager&apos;s storage, the same slot v4&apos;s StateLibrary reads. Swaps do not change it; only removing liquidity does.</p>
+                  </>
+                ) : null}
+                {measureKind === "view" ? (
+                  <>
+                    <div className="field">
+                      <label htmlFor="view-address">Contract to call</label>
+                      <input id="view-address" className="mono" value={viewAddress} onChange={(e) => setViewAddress(e.target.value)} placeholder="0x…" spellCheck={false} />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="view-signature">View (returns a number)</label>
+                      <input id="view-signature" className="mono" value={viewSignature} onChange={(e) => setViewSignature(e.target.value)} placeholder="balanceOf(address)" spellCheck={false} />
+                    </div>
+                    <div className="field field--wide">
+                      <label htmlFor="view-args">Arguments, comma separated</label>
+                      <input id="view-args" className="mono" value={viewArgs} onChange={(e) => setViewArgs(e.target.value)} placeholder="0x…, 42" spellCheck={false} />
+                    </div>
+                  </>
+                ) : null}
+                {typeof measure === "string" && measureKind !== "eth" ? <p className="hint field--wide" role="status">{measure}</p> : null}
+                <p className="hint field--wide" role="note">
+                  <strong>Check this first.</strong> The arbiter only sees that the value went down, not why. If anyone may lower it
+                  without a bug (a public sweep or collect, a withdraw anyone can call, fees paid out), a worker can be paid for that.
+                  Pick a value only a bug can lower.
+                </p>
               </>
             ) : null}
             {template === "role-taken" ? (
@@ -263,7 +405,7 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
             <div className="field field--wide">
               <div className="predicate">
                 <div className="predicate__bar"><span>CONDITION PREVIEW</span><span>Checked by the arbiter</span></div>
-                <pre>{conditionPreview(condition)}</pre>
+                <pre>{conditionPreview(condition, targetKind)}</pre>
               </div>
             </div>
             <p className="hint field--wide">The condition is sealed with your contract. A worker sees it only after you approve them.</p>
@@ -307,7 +449,7 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
         <div className="block">
           <div className="summary__section is-sealed">
             <h3>Stays sealed</h3>
-            <ul><li>Your contract source</li><li>Your condition</li><li>The exploit, if one is found</li></ul>
+            <ul><li>{targetKind === "fork" ? "Which contract, and the block" : "Your contract source"}</li><li>Your condition</li><li>The exploit, if one is found</li></ul>
           </div>
           <div className="summary__section is-public">
             <h3>Public</h3>
@@ -345,9 +487,56 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
   );
 }
 
-function conditionPreview(condition: Condition): string {
-  if (condition.template === "role-taken") return `broken if\n  target.${condition.getter || "…"} == attacker\n  and it was not the attacker before\nrun      twice, fresh local chain each time`;
-  if (condition.template === "invariant") return `broken if\n  target.${condition.lhs || "…"} ${condition.op} target.${condition.rhs || "…"}\n  held before, and no longer holds after\nrun      twice, fresh local chain each time`;
+interface MeasureInput {
+  measureKind: MeasureKind;
+  measureToken: string;
+  poolManager: string;
+  poolId: string;
+  tickLower: string;
+  tickUpper: string;
+  positionSalt: string;
+  forkAddress: string;
+  targetKind: TargetKind;
+  viewAddress: string;
+  viewSignature: string;
+  viewArgs: string;
+}
+
+/** The target-loses measure from the form, or a plain reason why it is not complete yet. */
+function measureFrom(input: MeasureInput): Measure | string {
+  if (input.measureKind === "eth") return { kind: "eth" };
+  if (input.measureKind === "erc20") return isAddress(input.measureToken.trim()) ? { kind: "erc20", token: input.measureToken.trim() as Address } : "Enter the token address.";
+  if (input.measureKind === "view") {
+    if (!isAddress(input.viewAddress.trim())) return "Enter the address of the contract to call.";
+    if (!input.viewSignature.trim()) return "Enter the view, for example balanceOf(address).";
+    const args = input.viewArgs.split(",").map((a) => a.trim()).filter(Boolean);
+    return { kind: "view", address: input.viewAddress.trim() as Address, signature: input.viewSignature.replace(/\s+/g, ""), args };
+  }
+  // Uniswap v4 position owned by the target. On a fork the target is known; from source it is the Scenario's
+  // target(), which is only known on the arbiter's chain, so the owner must be the deployed address.
+  if (input.targetKind !== "fork") return "A Uniswap v4 position works with a deployed contract only.";
+  if (!isAddress(input.forkAddress.trim())) return "Enter the contract address above first.";
+  if (!isAddress(input.poolManager.trim())) return "Enter the PoolManager address.";
+  if (!/^0x[0-9a-fA-F]{64}$/.test(input.poolId.trim())) return "Enter the pool id (0x and 64 hex characters).";
+  const tick = (text: string) => (/^-?\d{1,7}$/.test(text.trim()) && Math.abs(Number(text)) <= 887272 ? Number(text) : null);
+  const lower = tick(input.tickLower);
+  const upper = tick(input.tickUpper);
+  if (lower === null || upper === null || lower >= upper) return "Enter the position's lower and upper tick (lower below upper).";
+  const salt = input.positionSalt.trim() || `0x${"00".repeat(32)}`;
+  if (!/^0x[0-9a-fA-F]{64}$/.test(salt)) return "The position salt must be 0x and 64 hex characters, or empty.";
+  const slot = v4PositionLiquiditySlot(input.poolId.trim() as Hex, input.forkAddress.trim() as Address, lower, upper, salt as Hex);
+  return { kind: "view", address: input.poolManager.trim() as Address, signature: "extsload(bytes32)", args: [slot] };
+}
+
+function conditionPreview(condition: Condition, targetKind: TargetKind): string {
+  const where = targetKind === "fork" ? "run      twice, copy of Robinhood Chain at the pinned block" : "run      twice, fresh local chain each time";
+  if (condition.template === "role-taken") return `broken if\n  target.${condition.getter || "…"} == attacker\n  and it was not the attacker before\n${where}`;
+  if (condition.template === "invariant") return `broken if\n  target.${condition.lhs || "…"} ${condition.op} target.${condition.rhs || "…"}\n  held before, and no longer holds after\n${where}`;
+  if (condition.template === "target-loses") {
+    const m = condition.measure;
+    const value = m.kind === "eth" ? "target.balance(ETH)" : m.kind === "erc20" ? `target.balance(${m.token})` : m.signature === "extsload(bytes32)" ? `v4 position liquidity (slot ${String(m.args?.[0] ?? "").slice(0, 10)}…)` : `${m.address.slice(0, 8)}….${m.signature}`;
+    return `broken if\n  ${value} drops by ${condition.minDrop ?? "1"} or more\n${where}`;
+  }
   const asset = condition.asset.kind === "eth" ? "ETH" : condition.asset.address || "token";
-  return `broken if\n  attacker.balance(${asset}) > start.balance(${asset})\nrun      twice, fresh local chain each time`;
+  return `broken if\n  attacker.balance(${asset}) > start.balance(${asset})\n${where}`;
 }

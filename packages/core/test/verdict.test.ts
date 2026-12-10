@@ -23,6 +23,10 @@ describe("validateTerms", () => {
     expect(() => validateTerms({ ...terms(), maxAttempts: 0 }, "0148")).toThrow(/maxAttempts/);
     expect(() => validateTerms({ ...terms(), salt: "0x12" }, "0148")).toThrow(/salt/);
     expect(() => validateTerms({ ...terms(), target: { kind: "fork", address: "0x12", blockNumber: "1" } } as TaskTerms, "0148")).toThrow(/address/);
+    // On a fork, "funds-leave" could pay for trading gains elsewhere: only conditions tied to the target.
+    const fork = { kind: "fork", address: "0x00000000000000000000000000000000000000cc", blockNumber: "123" } as TaskTerms["target"];
+    expect(() => validateTerms({ ...terms(), target: fork, condition: { template: "funds-leave", asset: { kind: "eth" } } }, "0148")).toThrow(/funds-leave cannot be used/);
+    expect(() => validateTerms({ ...terms(), target: fork, condition: { template: "target-loses", measure: { kind: "eth" } } }, "0148")).not.toThrow();
     expect(() => validateTerms({ ...terms(), contest: false } as unknown as TaskTerms, "0148")).toThrow(/contest/);
   });
 

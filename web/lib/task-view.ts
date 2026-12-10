@@ -60,3 +60,15 @@ export function deadlineText(hours: number): string {
 
 /** Block explorer for Robinhood Chain (Blockscout). */
 export const EXPLORER = "https://robinhoodchain.blockscout.com";
+
+/** The opened terms as text for the sealed-view boxes: condition, then the target (source, or a deployed contract and its block). */
+export function termsText(terms: { condition: unknown; maxAttempts?: number; target: { kind: "source"; source: string; scenarioEth: string } | { kind: "fork"; address: string; blockNumber: string } }): string {
+  const lines = [`condition: ${JSON.stringify(terms.condition)}`];
+  if (terms.maxAttempts !== undefined) lines.push(`attempts:  ${terms.maxAttempts}`);
+  if (terms.target.kind === "fork") {
+    lines.push(`contract:  ${terms.target.address} (deployed, Robinhood Chain)`, `block:     ${terms.target.blockNumber} (the arbiter runs on a copy of the chain at this block)`, `source:    ${EXPLORER}/address/${terms.target.address}?tab=contract`);
+    return lines.join("\n");
+  }
+  lines.push(`scenario:  ${terms.target.scenarioEth} ETH`, "", terms.target.source);
+  return lines.join("\n");
+}

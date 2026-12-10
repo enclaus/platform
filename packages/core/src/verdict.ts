@@ -62,6 +62,10 @@ export function validateTerms(terms: TaskTerms, taskId: string): void {
   } else if (target?.kind === "fork") {
     if (!/^0x[0-9a-fA-F]{40}$/.test(target.address)) throw new TypeError("terms.target.address is not an address");
     if (!/^\d+$/.test(target.blockNumber)) throw new TypeError("terms.target.blockNumber must be a block number");
+    // On a fork of the live chain the attacker can gain funds by trading or arbitrage that has nothing
+    // to do with the target, so "funds-leave" would pay for no bug. Fork tasks use conditions tied to
+    // the target (target-loses, role-taken, invariant).
+    if (terms.condition?.template === "funds-leave") throw new TypeError("terms.condition: funds-leave cannot be used on a deployed contract (fork); use target-loses");
   } else {
     throw new TypeError("terms.target.kind must be source or fork");
   }

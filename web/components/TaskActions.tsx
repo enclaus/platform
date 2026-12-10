@@ -11,7 +11,7 @@ import { refundTx } from "@enclaus/escrow";
 import { callApi, ApiCallError } from "@/lib/client/api";
 import { type ArbiterKeys, unlockKey } from "@/lib/client/keys";
 import { errorText, sendOnRobinhood } from "@/lib/client/wallet";
-import { type PublicTask, shortAddress, usdg } from "@/lib/task-view";
+import { type PublicTask, shortAddress, termsText, usdg } from "@/lib/task-view";
 
 type Role = "requester" | "worker" | "viewer";
 
@@ -233,7 +233,7 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
       {terms ? (
         <div className="opened">
           <h3>Sealed terms (opened in this browser)</h3>
-          <pre className="sealed-view">{`condition: ${JSON.stringify(terms.condition)}\nattempts:  ${terms.maxAttempts}\nscenario:  ${terms.target.kind === "source" ? `${terms.target.scenarioEth} ETH` : terms.target.address}\n\n${terms.target.kind === "source" ? terms.target.source : ""}`}</pre>
+          <pre className="sealed-view">{termsText(terms)}</pre>
         </div>
       ) : null}
       {verdicts ? (
