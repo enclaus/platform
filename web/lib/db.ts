@@ -2,7 +2,7 @@
 // compare-and-set UPDATE (WHERE state = the state we read), so two requests racing on the same task
 // cannot both win, and the database triggers refuse anything the lifecycle forbids.
 
-import { type TaskEvent, type TaskKind, type TaskProgress, type TaskState, transition } from "@enclaus/core";
+import { type TaskEvent, type TaskKind, type TaskProgress, type TaskState, recipientIdOf, transition } from "@enclaus/core";
 
 /** The subset of Cloudflare's D1Database this module uses (also implemented by the test adapter). */
 export interface Db {
@@ -194,4 +194,17 @@ export async function boxesOf(db: Db, taskId: string, kind: BoxRow["kind"], reci
     : "SELECT * FROM boxes WHERE task_id = ? AND kind = ? ORDER BY created_at";
   const statement = recipient ? db.prepare(sql).bind(taskId, kind, recipient) : db.prepare(sql).bind(taskId, kind);
   return (await statement.all<BoxRow>()).results;
+}
+
+/**
+ * The terms box sealed to the arbiter, found by its X-Wing (v2) key id first, then its v1 key. A v2
+ * box names its recipient by key id (recipientIdOf), so a lookup by the v1 key alone misses any task
+ * or contest sealed with X-Wing (the default since 2026-12-04). Used by both submit paths.
+ */
+export async function findArbiterTerms(db: Db, taskId: string, arbiter: { sealingPublicKey: string; sealingPublicKeyV2?: string | null }): Promise<BoxRow | undefined> {
+  if (arbiter.sealingPublicKeyV2) {
+    const v2 = (await boxesOf(db, taskId, "terms", await recipientIdOf(arbiter.sealingPublicKeyV2)))[0];
+    if (v2) return v2;
+  }
+  return (await boxesOf(db, taskId, "terms", arbiter.sealingPublicKey))[0];
 }

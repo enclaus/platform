@@ -11,13 +11,14 @@
 import { NextResponse } from "next/server";
 import { type Verdict, verdictFromJson, verifyVerdict } from "@enclaus/core";
 import { ApiError, arbiterAttestation, arbiterFetch, requireArbiterAwake, checkBox, checkBoxShape, isWallet, publicTask, readJson, requireWallet, route } from "@/lib/api";
-import { addBox, applyEvent, boxesOf, getTask } from "@/lib/db";
+import { addBox, applyEvent, boxesOf, findArbiterTerms, getTask } from "@/lib/db";
 import { settleTask } from "@/lib/settle";
 import { checkContestSubmitLimits, checkSubmitLimits } from "@/lib/limits";
 import { database } from "@/lib/env";
 import { recordTaskEvent } from "@/lib/participants";
 import { KESTREL } from "@/lib/contest";
 import { assertHolderAccess } from "@/lib/contest-gate";
+
 import { ConflictError, type Db, type TaskRow } from "@/lib/db";
 import type { Address } from "viem";
 
@@ -39,7 +40,7 @@ export const POST = route(async (request: Request, { params }: { params: Promise
   await checkSubmitLimits(db, worker);
   const arbiter = await arbiterAttestation();
   const exploit = await checkBox(body.exploit, [arbiter.sealingPublicKey, arbiter.sealingPublicKeyV2], "the exploit");
-  const [termsForArbiter] = await boxesOf(db, id, "terms", arbiter.sealingPublicKey);
+  const termsForArbiter = await findArbiterTerms(db, id, arbiter);
   if (!termsForArbiter) throw new ApiError(409, "the arbiter's key changed since this task was sealed; the task must be posted again");
 
   const response = await arbiterFetch("/check", {
@@ -108,7 +109,7 @@ async function submitToContest(db: Db, task: TaskRow, worker: Address, body: { e
   await checkSubmitLimits(db, worker);
   const arbiter = await arbiterAttestation();
   const exploit = await checkBox(body.exploit, [arbiter.sealingPublicKey, arbiter.sealingPublicKeyV2], "the exploit");
-  const [termsForArbiter] = await boxesOf(db, id, "terms", arbiter.sealingPublicKey);
+  const termsForArbiter = await findArbiterTerms(db, id, arbiter);
   if (!termsForArbiter) throw new ApiError(409, "the arbiter's key changed since this contest was sealed; it must be posted again");
 
   // Reserve the attempt: open -> checking with attempts_used = attempt, compare-and-set on both.

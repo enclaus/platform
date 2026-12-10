@@ -4,8 +4,8 @@
 import { migratedDatabase } from "./migrated-db.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
-import { IllegalTransitionError } from "@enclaus/core";
-import { ConflictError, type Db, addBox, applyEvent, boxesOf, consumeNonce, createTask, getTask, newTaskId, openTasks, tasksForWorker, tasksOf } from "../lib/db.ts";
+import { IllegalTransitionError, generateKeyPair, generateXWingKeyPair, recipientIdOf } from "@enclaus/core";
+import { ConflictError, type Db, addBox, applyEvent, boxesOf, consumeNonce, createTask, findArbiterTerms, getTask, newTaskId, openTasks, tasksForWorker, tasksOf } from "../lib/db.ts";
 
 function d1(sqlite: DatabaseSync): Db {
   return {
@@ -157,6 +157,29 @@ describe("boxes", () => {
     expect((await boxesOf(db, task.id, "terms")).map((b) => b.id)).toEqual(["h1", "h2"]);
     expect((await boxesOf(db, task.id, "terms", "requesterkey")).map((b) => b.id)).toEqual(["h2"]);
     await expect(addBox(db, { id: "h1", task_id: task.id, kind: "terms", attempt: null, recipient: "x", body: "{}" })).rejects.toThrow();
+  });
+
+  it("findArbiterTerms: a terms box sealed to the arbiter's X-Wing (v2) key is found by its key id, not the v1 key", async () => {
+    const task = await newTask();
+    const v1 = await generateKeyPair();
+    const v2 = await generateXWingKeyPair();
+    // A post seals the arbiter's terms box to v2 (the default since 2026-12-04); the recipient is stored as the v2 key id.
+    await addBox(db, { id: "t-arb", task_id: task.id, kind: "terms", attempt: null, recipient: await recipientIdOf(v2.publicKey), body: '{"v2":true}' });
+    const arbiter = { sealingPublicKey: v1.publicKey, sealingPublicKeyV2: v2.publicKey };
+    // The v1-only lookup (the bug) misses it; findArbiterTerms finds it via the v2 key id.
+    expect((await boxesOf(db, task.id, "terms", v1.publicKey))[0]).toBeUndefined();
+    expect((await findArbiterTerms(db, task.id, arbiter))?.id).toBe("t-arb");
+  });
+
+  it("findArbiterTerms: a v1-sealed box is still found by the v1 key", async () => {
+    const task = await newTask();
+    const v1 = await generateKeyPair();
+    const v2 = await generateXWingKeyPair();
+    await addBox(db, { id: "t-v1", task_id: task.id, kind: "terms", attempt: null, recipient: v1.publicKey, body: '{"v1":true}' });
+    expect((await findArbiterTerms(db, task.id, { sealingPublicKey: v1.publicKey, sealingPublicKeyV2: v2.publicKey }))?.id).toBe("t-v1");
+    // No box at all -> undefined.
+    const empty = await newTask();
+    expect(await findArbiterTerms(db, empty.id, { sealingPublicKey: v1.publicKey, sealingPublicKeyV2: null })).toBeUndefined();
   });
 });
 
