@@ -18,6 +18,7 @@ import { type AnySealedBox, type KeyPair, type TaskTerms, type XWingKeyPair, ope
 
 type SealingKeys = { v1: KeyPair; v2: XWingKeyPair };
 import { type SearchInput, type SearchResult, searchExploit } from "./search.ts";
+import { DeployedLookupError, surfaceByAddress } from "./deployed.ts";
 
 export interface PublicTask {
   id: string;
@@ -44,6 +45,10 @@ export interface AgentOptions {
   maxOpenRequests?: number;
   /** Candidates per search (default 40). */
   maxCandidates?: number;
+  /** RPC for deployed-contract (fork) tasks. Without it, fork tasks are skipped. */
+  forkRpcUrl?: string;
+  /** Blockscout API key to read a deployed contract's ABI (else SCAN_BLOCKSCOUT_API_KEY). */
+  blockscoutKey?: string;
   log?: (line: string) => void;
   /** Test seams. */
   fetchImpl?: typeof fetch;
@@ -59,7 +64,7 @@ class HttpError extends Error {
 }
 
 export class KestrelAgent {
-  private options: Required<Omit<AgentOptions, "fetchImpl" | "search" | "log">> & Pick<AgentOptions, "log">;
+  private options: Required<Omit<AgentOptions, "fetchImpl" | "search" | "log" | "forkRpcUrl" | "blockscoutKey">> & Pick<AgentOptions, "log" | "forkRpcUrl" | "blockscoutKey">;
   private fetchImpl: typeof fetch;
   private search: (input: SearchInput) => Promise<SearchResult>;
   private cookie: string | null = null;
@@ -186,10 +191,21 @@ export class KestrelAgent {
     const box = detail.boxes.terms?.find((b) => b.to === key.v2.keyId) ?? detail.boxes.terms?.find((b) => b.to === key.v1.publicKey);
     if (!box) return this.giveUp(task.id, "no terms sealed to this agent's key", note);
     const terms = JSON.parse(await openAnyText(box, key, `task-terms:${task.id}`)) as TaskTerms;
-    if (terms.target.kind !== "source") return this.giveUp(task.id, "deployed-contract targets are not supported by Kestrel v0", note);
-
     note(`${task.id}: searching (attempt ${attempt} of ${task.maxAttempts})`);
-    const result = await this.search({ source: terms.target.source, scenarioEth: terms.target.scenarioEth, condition: terms.condition, maxCandidates: this.options.maxCandidates });
+    let result: SearchResult;
+    if (terms.target.kind === "fork") {
+      if (!this.options.forkRpcUrl) return this.giveUp(task.id, "this worker has no RPC for deployed-contract (fork) tasks", note);
+      let surface;
+      try {
+        ({ surface } = await surfaceByAddress(terms.target.address, { blockscoutKey: this.options.blockscoutKey, fetchImpl: this.fetchImpl }));
+      } catch (error) {
+        if (error instanceof DeployedLookupError) return this.giveUp(task.id, error.message, note);
+        throw error;
+      }
+      result = await this.search({ surface, forkTarget: { rpcUrl: this.options.forkRpcUrl, blockNumber: BigInt(terms.target.blockNumber), address: terms.target.address }, condition: terms.condition, maxCandidates: this.options.maxCandidates });
+    } else {
+      result = await this.search({ source: terms.target.source, scenarioEth: terms.target.scenarioEth, condition: terms.condition, maxCandidates: this.options.maxCandidates });
+    }
     if (!result.found) return this.giveUp(task.id, `no exploit found after ${result.tried} candidates: ${result.reason}`, note);
 
     const arbiter = await this.api<{ sealingPublicKey: string; sealingPublicKeyV2?: string | null }>("/api/arbiter");

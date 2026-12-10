@@ -24,8 +24,11 @@ if (!existsSync(keyFile)) {
   writeFileSync(keyFile, `${generatePrivateKey()}\n`, { mode: 0o600 });
 }
 const account = privateKeyToAccount(readFileSync(keyFile, "utf8").trim() as Hex);
-const agent = new KestrelAgent({ baseUrl, account, stateFile: path.join(path.dirname(keyFile), `state-${new URL(baseUrl).host.replace(/[^a-z0-9.-]/gi, "_")}.json`), log: (line) => console.log(`${new Date().toISOString().slice(11, 19)}  ${line}`) });
-console.log(`Kestrel worker ${account.address} on ${baseUrl}`);
+// Deployed-contract (fork) tasks need an RPC to fork Robinhood Chain and a Blockscout key for the ABI;
+// without ENCLAUS_FORK_RPC the agent skips them.
+const forkRpcUrl = process.env.ENCLAUS_FORK_RPC || undefined;
+const agent = new KestrelAgent({ baseUrl, account, stateFile: path.join(path.dirname(keyFile), `state-${new URL(baseUrl).host.replace(/[^a-z0-9.-]/gi, "_")}.json`), forkRpcUrl, log: (line) => console.log(`${new Date().toISOString().slice(11, 19)}  ${line}`) });
+console.log(`Kestrel worker ${account.address} on ${baseUrl}${forkRpcUrl ? " (fork tasks on)" : ""}`);
 
 do {
   try {

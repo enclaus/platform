@@ -14,7 +14,7 @@ function task(id: string, state: string, extra: Partial<PublicTask> = {}): Publi
   return { id, state, requester: OTHER, worker: null, bountyUsdg: "5", attemptsUsed: 0, maxAttempts: 3, summary: `task ${id}`, ...extra };
 }
 
-async function setup(options: { open?: PublicTask[]; work?: PublicTask[]; found?: boolean; expireSessionOnce?: boolean } = {}) {
+async function setup(options: { open?: PublicTask[]; work?: PublicTask[]; found?: boolean; expireSessionOnce?: boolean; forkRpcUrl?: string; blockscoutKey?: string } = {}) {
   const account = privateKeyToAccount(generatePrivateKey());
   const arbiter = await generateKeyPair();
   const calls: { method: string; route: string; body?: any }[] = [];
@@ -46,6 +46,9 @@ async function setup(options: { open?: PublicTask[]; work?: PublicTask[]; found?
     if (route === "/api/tasks?view=work") return json({ tasks: options.work ?? [] });
     if (route === "/api/tasks?view=open") return json({ tasks: options.open ?? [] });
     if (route === "/api/arbiter") return json({ sealingPublicKey: arbiter.publicKey, mode: "SIMULATED" });
+    if (url.host === "api.blockscout.com") {
+      return json({ name: "Hook", language: "solidity", abi: [{ type: "function", name: "drainLiquidity", stateMutability: "nonpayable", inputs: [{ type: "bytes32" }], outputs: [] }] });
+    }
     const match = route.match(/^\/api\/tasks\/([0-9a-z]+)(\/\w+)?$/);
     if (match && !match[2]) return json({ boxes: { terms: termsFor.has(match[1]) ? [termsFor.get(match[1])] : [] } });
     if (match?.[2] === "/request") return json({ task: task(match[1], "requested") });
@@ -64,10 +67,10 @@ async function setup(options: { open?: PublicTask[]; work?: PublicTask[]; found?
       : { found: true, tried: 1, durationMs: 1, surface: [], exploitSource: "contract Exploit { function run(address) external {} }", profile: "stub" };
   };
 
-  const agent = new KestrelAgent({ baseUrl: "http://enclaus.test", account, stateFile: path.join(mkdtempSync(path.join(tmpdir(), "kestrel-")), "state.json"), fetchImpl, search, maxOpenRequests: 2 });
+  const agent = new KestrelAgent({ baseUrl: "http://enclaus.test", account, stateFile: path.join(mkdtempSync(path.join(tmpdir(), "kestrel-")), "state.json"), fetchImpl, search, maxOpenRequests: 2, forkRpcUrl: options.forkRpcUrl, blockscoutKey: options.blockscoutKey });
   agentKey = await agent.sealingKey();
-  const sealTermsFor = async (id: string) => {
-    const terms = { v: 1, taskId: id, target: { kind: "source", source: "contract Scenario {}", scenarioEth: "1" }, condition: { template: "role-taken", getter: "owner()" }, bountyUsdg: "5", maxAttempts: 3, requesterKey: "00".repeat(32), salt: `0x${"11".repeat(32)}` };
+  const sealTermsFor = async (id: string, termsOverride: Record<string, unknown> = {}) => {
+    const terms = { v: 1, taskId: id, target: { kind: "source", source: "contract Scenario {}", scenarioEth: "1" }, condition: { template: "role-taken", getter: "owner()" }, bountyUsdg: "5", maxAttempts: 3, requesterKey: "00".repeat(32), salt: `0x${"11".repeat(32)}`, ...termsOverride };
     termsFor.set(id, await seal(JSON.stringify(terms), agentKey!.publicKey, `task-terms:${id}`));
   };
   return { agent, account, calls, submitted, searched, sealTermsFor, signIns: () => signIns };
@@ -107,6 +110,28 @@ describe("KestrelAgent", () => {
     expect(t.agent.state.gaveUp.c1).toContain("no exploit found");
     await t.agent.tick();
     expect(t.searched).toHaveLength(1);
+  });
+
+  it("skips a deployed-contract task when it has no fork RPC", async () => {
+    const t = await setup({ work: [task("f0", "working", { worker: "me" })] });
+    await t.sealTermsFor("f0", { target: { kind: "fork", address: "0x00000000000000000000000000000000000000Cc", blockNumber: "100" }, condition: { template: "target-loses", measure: { kind: "eth" } } });
+    await t.agent.tick();
+    expect(t.submitted).toHaveLength(0);
+    expect(t.agent.state.gaveUp.f0).toContain("no RPC for deployed-contract");
+    expect(t.searched).toHaveLength(0);
+  });
+
+  it("works a deployed-contract task: builds the surface from the ABI and searches on the fork", async () => {
+    const t = await setup({ work: [task("f1", "working", { worker: "me" })], forkRpcUrl: "https://fork.test", blockscoutKey: "k" });
+    const address = "0x00000000000000000000000000000000000000Cc";
+    await t.sealTermsFor("f1", { target: { kind: "fork", address, blockNumber: "12345" }, condition: { template: "target-loses", measure: { kind: "eth" } } });
+    const lines = await t.agent.tick();
+    expect(t.searched).toHaveLength(1);
+    expect(t.searched[0].forkTarget).toEqual({ rpcUrl: "https://fork.test", blockNumber: 12345n, address });
+    expect(t.searched[0].surface?.map((f) => f.signature)).toEqual(["drainLiquidity(bytes32)"]);
+    expect(t.searched[0].source).toBeUndefined();
+    expect(t.submitted).toHaveLength(1);
+    expect(lines.at(-1)).toContain("condition-true");
   });
 
   it("signs in again once when the session has expired", async () => {

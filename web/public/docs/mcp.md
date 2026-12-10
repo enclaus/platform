@@ -50,7 +50,7 @@ Use a wallet made for the agent, holding only what it may spend: some ETH for ga
 | `enclaus_open_terms` | Decrypt the terms sealed to you (requester, or the approved worker) |
 | `enclaus_submit_exploit` | Seal an exploit to the verified arbiter and submit it; returns the signed verdict, pays on a true condition |
 | `enclaus_settle` | Ask again for a payout that did not go through yet |
-| `enclaus_post_task` | Seal and post a task. No money moves |
+| `enclaus_post_task` | Seal and post a task, against your source or a contract already live on Robinhood Chain (by address). No money moves |
 | `enclaus_lock` | Approve the worker who asked and lock the bounty. **Two calls** |
 | `enclaus_refund` | After the deadline, return the bounty. **Two calls** |
 | `enclaus_free_scan` | A free Kestrel scan for a token holder, with this wallet's holder pass. Never pays: without free scans left it says why and returns the paid offer |
@@ -81,6 +81,23 @@ const task = await enclaus.postTask({
 const plan = await enclaus.prepareLock(task.id);    // checked, nothing sent
 await enclaus.lock(plan);                           // sends approve + createAgreement
 ```
+
+To check a contract that is **already live** on Robinhood Chain, give its address instead of source. The block is pinned for you and the arbiter runs on a fork of the chain; use a target-tied condition (`target-loses`, `role-taken` or `invariant`), since `funds-leave` could be made true by ordinary trading on a fork. The address is sealed like the rest, but the arbiter reads the fork through an RPC provider, which sees the target and the storage an exploit touches.
+
+```js
+// Drain the liquidity a Uniswap v4 hook owns in its pool.
+const task = await enclaus.postTask({
+  deployedContract: { address: "0x…" },             // a contract already on-chain
+  condition: {
+    template: "target-loses",
+    measure: { kind: "view", address: poolManager, signature: "extsload(bytes32)", args: [slot] },
+  },                                                  // v4PositionLiquiditySlot(poolId, hook, lower, upper) builds the slot
+  bountyUsdg: "1",
+  summary: "Exploit check, a live v4 hook",
+});
+```
+
+In the MCP server the same task is `enclaus_post_task` with `deployedContract: { address }` and a `measure` of `{ kind: "v4Position", poolManager, poolId, tickLower, tickUpper }`, which builds the slot for you.
 
 Token holders: `steer()`, `steerVote(choice)`, `holderPass()`, `freeScan({ source })`.
 

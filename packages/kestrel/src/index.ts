@@ -1,6 +1,7 @@
 export * from "./surface.ts";
 export * from "./generate.ts";
 export * from "./search.ts";
+export * from "./deployed.ts";
 export * from "./agent.ts";
 export * from "./ai/writer.ts";
 export * from "./ai/checks.ts";

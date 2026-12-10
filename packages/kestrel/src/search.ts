@@ -5,12 +5,18 @@
 import type { Condition } from "@enclaus/core";
 import { type Verdict, checkTask, checkTaskAny } from "@enclaus/runner";
 import { type Profile, generateExploit, profileLabel } from "./generate.ts";
+import type { Address } from "viem";
 import { type TargetFunction, attackSurface } from "./surface.ts";
 import { type AiReport, type AiStepOptions, runAiStep } from "./ai/step.ts";
 
 export interface SearchInput {
-  source: string;
-  scenarioEth: string;
+  /** The target's Solidity source, for the attack surface and (unless forkTarget is set) the run. */
+  source?: string;
+  /** Pre-built surface (e.g. from a deployed contract's ABI); skips compiling `source` for the surface. */
+  surface?: TargetFunction[];
+  /** Run candidates on a fork of a deployed contract instead of deploying `source` as a Scenario. */
+  forkTarget?: { rpcUrl: string; blockNumber: bigint; address: Address };
+  scenarioEth?: string;
   condition: Condition;
   /**
    * Optional: several conditions, checked together around each candidate (the condition above is
@@ -103,9 +109,9 @@ export async function searchExploit(input: SearchInput): Promise<SearchResult> {
   if (!setupFailed && fixed.reason !== NOTHING_FOUND && fixed.reason !== TIME_USED) return fixed;
   const ai = await runAiStep({
     ...input.ai,
-    preparedSource: input.source,
+    preparedSource: input.source ?? "",
     setupFailed,
-    scenarioEth: input.scenarioEth,
+    scenarioEth: input.scenarioEth ?? "0",
     conditions: input.conditions?.length ? input.conditions : [input.condition],
     guessed: input.guessed,
     surface: fixed.surface,
@@ -129,7 +135,7 @@ async function fixedSearch(input: SearchInput): Promise<SearchResult> {
   const started = Date.now();
   const maxCandidates = input.maxCandidates ?? 40;
   const budget = input.timeBudgetMs ?? 10 * 60_000;
-  const surface = await attackSurface(input.source);
+  const surface = input.surface ?? await attackSurface(input.source ?? "");
   if (surface.length === 0) return { found: false, tried: 0, durationMs: Date.now() - started, surface, reason: "no state-changing functions Kestrel can call" };
 
   let tried = 0;
@@ -137,7 +143,9 @@ async function fixedSearch(input: SearchInput): Promise<SearchResult> {
     if (Date.now() - started > budget) return { found: false, tried, durationMs: Date.now() - started, surface, reason: TIME_USED };
     let exploitSource = generateExploit(surface, profile);
     let label = profileLabel(profile);
-    const target = { kind: "source" as const, source: input.source, scenarioEth: input.scenarioEth };
+    const target = input.forkTarget
+      ? { kind: "fork" as const, rpcUrl: input.forkTarget.rpcUrl, blockNumber: input.forkTarget.blockNumber, address: input.forkTarget.address }
+      : { kind: "source" as const, source: input.source ?? "", scenarioEth: input.scenarioEth ?? "0" };
     let open = input.conditions?.length ? input.conditions : [input.condition];
     let verdict: Verdict & { condition?: Condition };
     try {
