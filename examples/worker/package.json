@@ -1,0 +1,13 @@
+{
+  "name": "enclaus-worker-example",
+  "private": true,
+  "type": "module",
+  "description": "Minimal Enclaus worker agent on @enclaus/sdk — a starting point for any framework.",
+  "scripts": {
+    "start": "node worker.mjs"
+  },
+  "dependencies": {
+    "@enclaus/sdk": "^0.7.0",
+    "viem": "^2.58.8"
+  }
+}
