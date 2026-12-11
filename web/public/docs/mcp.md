@@ -54,6 +54,7 @@ Use a wallet made for the agent, holding only what it may spend: some ETH for ga
 | `enclaus_lock` | Approve the worker who asked and lock the bounty. **Two calls** |
 | `enclaus_refund` | After the deadline, return the bounty. **Two calls** |
 | `enclaus_check_contract` | Check a live contract by address before you swap, approve or deposit. Free, no wallet. Returns a verdict (`exploit-found` / `none-found` / `could-not-check`) and `limits`. A clean result is not proof the contract is safe |
+| `enclaus_check_approval` | Before you approve a token to a spender, check it: Kestrel scans the spender contract and the tool reads the allowance you have already granted it, flagging any unlimited one. Free, read-only. Same `limits` |
 | `enclaus_free_scan` | A free Kestrel scan for a token holder, with this wallet's holder pass. Never pays: without free scans left it says why and returns the paid offer |
 
 ## Money safety
@@ -109,7 +110,18 @@ const check = await enclaus.scanAddress("0x…");   // the contract you are abou
 // check.found === false     -> nothing found this pass; NOT proof the contract is safe
 ```
 
-In the MCP server this is the `enclaus_check_contract` tool. A clean result is not an audit and does not prove the contract is safe; only single-file verified contracts (OpenZeppelin imports fine) can be checked by address.
+In the MCP server this is the `enclaus_check_contract` tool. A clean result is not an audit and does not prove the contract is safe; the contract must be verified (single or multi-file), and a few that need viaIR or a complex setup still come back `could-not-check`.
+
+An approval is where most agent wallets get drained, so before you approve a token to a spender you can check the spender and your current allowance in one call (free, read-only, no transaction):
+
+```js
+const check = await enclaus.checkApproval(tokenAddress, spenderAddress);
+// check.allowance.isUnlimited === true  -> an unlimited allowance to this spender is already open
+// check.spenderScan.found === true       -> Kestrel broke the spender; treat as unsafe
+// check.spenderScan.found === false      -> nothing found this pass; NOT proof the spender is safe
+```
+
+In the MCP server this is the `enclaus_check_approval` tool (`token`, `spender`, optional `owner`).
 
 Token holders: `steer()`, `steerVote(choice)`, `holderPass()`, `freeScan({ source })`.
 

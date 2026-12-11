@@ -227,6 +227,50 @@ describe("EnclausClient", () => {
     await expect(me.scanAddress("0x12" as never)).rejects.toThrow(/40 hex/);
   });
 
+  it("checks an approval: reads the current allowance (unlimited flagged) and scans the spender", async () => {
+    const SCAN = "https://scan.test";
+    const token = "0x0000000000000000000000000000000000000aaa";
+    const spender = "0x0000000000000000000000000000000000000bbb";
+    // One real JSON-RPC server for viem's own fetch: eth_call answers allowance() and decimals().
+    let allowance = 2n ** 256n - 1n; // start unlimited
+    let decimals = 18n;
+    const word = (v: bigint) => "0x" + v.toString(16).padStart(64, "0");
+    const rpc = createHttpServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const { id, method, params } = JSON.parse(Buffer.concat(chunks).toString());
+        const data: string = method === "eth_call" ? params[0].data : "";
+        const result =
+          method === "eth_chainId" ? "0x1235" : method !== "eth_call" ? "0x0" : data.startsWith("0xdd62ed3e") ? word(allowance) : data.startsWith("0x313ce567") ? word(decimals) : "0x0";
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => rpc.listen(0, "127.0.0.1", resolve));
+    const RPC = `http://127.0.0.1:${(rpc.address() as AddressInfo).port}`;
+    const scanFetch = (async (input: RequestInfo | URL) => {
+      if (String(input) === `${SCAN}/v1/scan-address/${spender}`) return new Response(JSON.stringify({ found: false, summary: "No working exploit found. ... not an audit ...", exploitSource: null, tried: 18, contractName: "Router", compiler: "0.8.24", reason: null }), { headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    }) as typeof fetch;
+    try {
+      const me = new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), baseUrl: BASE, scanUrl: SCAN, rpcUrl: RPC, publishedBuildsUrl: PUBLISHED, fetchImpl: scanFetch, verifyQuote: async () => fake.quoteCheck });
+      const unlimited = await me.checkApproval(token as Hex, spender as Hex);
+      expect(unlimited).toMatchObject({ token, spender, owner: me.address, allowance: { isUnlimited: true, display: null } });
+      expect(unlimited.spenderScan).toMatchObject({ checked: true, found: false, contractName: "Router" });
+      // A finite allowance gets a human display from the token's decimals.
+      allowance = 1_500_000n;
+      decimals = 6n;
+      const finite = await me.checkApproval(token as Hex, spender as Hex);
+      expect(finite.allowance).toMatchObject({ isUnlimited: false, raw: "1500000", decimals: 6, display: "1.5" });
+      // A reader can check a different owner, and bad addresses are refused.
+      await expect(me.checkApproval("0x12" as never, spender as Hex)).rejects.toThrow(/token must be 0x/);
+      await expect(me.checkApproval(token as Hex, "0xzz" as never)).rejects.toThrow(/spender must be 0x/);
+    } finally {
+      await new Promise((resolve) => rpc.close(() => resolve(undefined)));
+    }
+  });
+
   it("reports HTTP errors with their status", async () => {
     await expect(client().task("0000000000000000")).rejects.toBeInstanceOf(EnclausError);
   });

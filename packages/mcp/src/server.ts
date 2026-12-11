@@ -23,7 +23,15 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, type Measure, PILOT_MAX_BOUNTY_USDG, v4PositionLiquiditySlot } from "@enclaus/sdk";
 
-const VERSION = "0.8.0";
+const VERSION = "0.9.0";
+
+/** The caveats every scan-by-address verdict must carry. */
+const SCAN_LIMITS = [
+  "This is not an audit.",
+  "A result with no exploit is NOT proof the contract is safe; other bugs or other ways to break it may exist.",
+  "Scans run on Enclaus's server, not in an enclave.",
+  "Only verified contracts can be checked by address (single or multi-file); a few that need viaIR or a complex setup still come back could-not-check.",
+];
 
 function loadKey(): `0x${string}` {
   const raw = (process.env.ENCLAUS_PRIVATE_KEY ?? (process.env.ENCLAUS_KEY_FILE ? readFileSync(process.env.ENCLAUS_KEY_FILE, "utf8") : "")).trim();
@@ -130,20 +138,14 @@ server.registerTool(
   {
     title: "Check a contract before you use it",
     description:
-      "Before this agent swaps, approves or deposits into a contract already live on Robinhood Chain, call this with its address for a quick exploit check. Free, no wallet, no payment. Kestrel fetches the verified source and tries exploits on a fresh chain. Returns a verdict you can act on: `exploit-found` (Kestrel wrote an exploit that drains or breaks it — treat as unsafe), `none-found` (nothing found this pass — NOT proof it is safe), or `could-not-check` (unverified, multi-file, or busy). ALWAYS read the `limits`: this is not an audit, a clean result does not prove the contract is safe, scans run on Enclaus\'s server (not an enclave), and only single-file verified contracts (OpenZeppelin imports fine) can be checked by address.",
+      "Before this agent swaps, approves or deposits into a contract already live on Robinhood Chain, call this with its address for a quick exploit check. Free, no wallet, no payment. Kestrel fetches the verified source (single or multi-file) and tries exploits on a fresh chain. Returns a verdict you can act on: `exploit-found` (Kestrel wrote an exploit that drains or breaks it — treat as unsafe), `none-found` (nothing found this pass — NOT proof it is safe), or `could-not-check` (unverified, or could not be flattened or compiled). ALWAYS read the `limits`: this is not an audit, a clean result does not prove the contract is safe, and scans run on Enclaus\'s server (not an enclave).",
     inputSchema: { address: z.string().regex(/^0x[0-9a-fA-F]{40}$/).describe("The contract address on Robinhood Chain") },
     annotations: { readOnlyHint: true },
   },
   tool(async ({ address }: { address: string }) => {
     const scan = await client.scanAddress(address as `0x${string}`);
-    const limits = [
-      "This is not an audit.",
-      "A result with no exploit is NOT proof the contract is safe; other bugs or other ways to break it may exist.",
-      "Scans run on Enclaus's server, not in an enclave.",
-      "Only single-file verified contracts can be checked by address (OpenZeppelin imports are fine); multi-file contracts are refused.",
-    ];
     if (!scan.checked) {
-      return { address, verdict: "could-not-check", notProofSafe: true, reason: scan.reason, why: scan.kind, summary: `Could not check ${address}: ${scan.reason}`, limits };
+      return { address, verdict: "could-not-check", notProofSafe: true, reason: scan.reason, why: scan.kind, summary: `Could not check ${address}: ${scan.reason}`, limits: SCAN_LIMITS };
     }
     return {
       address,
@@ -155,7 +157,50 @@ server.registerTool(
       candidatesTried: scan.tried,
       exploit: scan.found ? scan.exploitSource : null,
       reason: scan.reason,
-      limits,
+      limits: SCAN_LIMITS,
+    };
+  }),
+);
+
+server.registerTool(
+  "enclaus_check_approval",
+  {
+    title: "Check a spender before you approve a token",
+    description:
+      "Before this agent approves an ERC-20 token to a spender contract on Robinhood Chain, call this with the token and spender addresses. Free and read-only — it never sends a transaction. It does two things: (1) Kestrel fetches the spender's verified source and tries real exploits on a fresh chain, and (2) it reads what this wallet (or `owner`) has ALREADY approved to that spender, flagging any unlimited allowance still open. An approval is where most agent wallets get drained. `spenderVerdict` is `exploit-found` (treat the spender as unsafe), `none-found` (nothing this pass — NOT proof it is safe) or `could-not-check`. ALWAYS read `limits`.",
+    inputSchema: {
+      token: z.string().regex(/^0x[0-9a-fA-F]{40}$/).describe("The ERC-20 token address"),
+      spender: z.string().regex(/^0x[0-9a-fA-F]{40}$/).describe("The contract the token would be approved to"),
+      owner: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional().describe("Whose current allowance to read (default: this agent's own wallet)"),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  tool(async ({ token, spender, owner }: { token: string; spender: string; owner?: string }) => {
+    const r = await client.checkApproval(token as `0x${string}`, spender as `0x${string}`, owner as `0x${string}` | undefined);
+    const scan = r.spenderScan;
+    const allowanceWarning = r.allowance.isUnlimited
+      ? "An UNLIMITED allowance to this spender is already open: if the spender is or becomes unsafe it can move all of this token you hold, now or any time later. Consider revoking it."
+      : r.allowance.raw !== "0"
+        ? "An allowance to this spender is already open."
+        : "No allowance to this spender yet.";
+    return {
+      token: r.token,
+      spender: r.spender,
+      owner: r.owner,
+      currentAllowance: {
+        raw: r.allowance.raw,
+        display: r.allowance.display,
+        isUnlimited: r.allowance.isUnlimited,
+        warning: allowanceWarning,
+      },
+      spenderVerdict: !scan.checked ? "could-not-check" : scan.found ? "exploit-found" : "none-found",
+      notProofSafe: true,
+      spenderContract: scan.checked ? scan.contractName : null,
+      summary: scan.checked ? scan.summary : `Could not check the spender ${spender}: ${scan.reason}`,
+      candidatesTried: scan.checked ? scan.tried : 0,
+      exploit: scan.checked && scan.found ? scan.exploitSource : null,
+      reason: scan.reason,
+      limits: SCAN_LIMITS,
     };
   }),
 );

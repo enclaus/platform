@@ -18,6 +18,7 @@ import {
   createWalletClient,
   defineChain,
   erc20Abi,
+  formatUnits,
   http,
 } from "viem";
 import {
@@ -539,13 +540,14 @@ export class EnclausClient {
   /**
    * Checks a contract already live on Robinhood Chain by address, free (no wallet, no payment), the way an
    * agent would before it swaps, approves or deposits. Kestrel fetches the verified source and tries exploits.
-   * Returns a structured result either way; it never throws for an unverified or multi-file contract. Limits:
-   * single-file verified contracts only (OpenZeppelin imports are fine); it is not an audit and a clean result
-   * is not proof the contract is safe; the scan runs on Enclaus's server, not in an enclave.
+   * A contract verified across several files is flattened and scanned too (its own import remappings applied);
+   * one that cannot be flattened or compiled comes back as could-not-check, never throws. Limits: the contract
+   * must be verified (Sourcify or Blockscout); it is not an audit and a clean result is not proof the contract
+   * is safe; the scan runs on Enclaus's server, not in an enclave.
    */
   async scanAddress(address: Address): Promise<
     | { checked: true; found: boolean; summary: string; exploitSource: string | null; tried: number; contractName: string; compiler: string; reason: string | null }
-    | { checked: false; reason: string; kind: "not-verified" | "multi-file" | "fetch-failed" | "busy" | "quota" | "unscannable" }
+    | { checked: false; reason: string; kind: "not-verified" | "multi-file" | "flatten-failed" | "fetch-failed" | "busy" | "quota" | "unscannable" }
   > {
     if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new EnclausError(400, "address must be 0x and 40 hex characters");
     const response = await this.fetchImpl(`${this.scanUrl}/v1/scan-address/${address}`, { headers: { accept: "application/json", ...(this.partnerKey ? { "x-partner-key": this.partnerKey } : {}) } });
@@ -563,11 +565,48 @@ export class EnclausClient {
       };
     }
     const reason = String(body.error ?? `the scan API answered ${response.status}`);
-    if (response.status === 422) return { checked: false, reason, kind: (body.kind as "not-verified" | "multi-file" | "fetch-failed") ?? "not-verified" };
+    if (response.status === 422) return { checked: false, reason, kind: (body.kind as "not-verified" | "multi-file" | "flatten-failed" | "fetch-failed") ?? "not-verified" };
     if (response.status === 429) return { checked: false, reason, kind: "quota" };
     if (response.status === 503) return { checked: false, reason, kind: "busy" };
     if (response.status === 400) return { checked: false, reason, kind: "unscannable" };
     throw new EnclausError(response.status, reason);
+  }
+
+  /**
+   * What an agent should know before it approves a token to a spender contract, free and read-only (never
+   * sends a transaction): the exploit scan of the spender (same as scanAddress), plus the allowance this wallet
+   * (or `owner`) has ALREADY granted that spender, with an unlimited allowance flagged. An approval is where
+   * most agent wallets get drained, so this is the check to run first. The same limits as scanAddress apply to
+   * the spender verdict: not an audit, a clean result is not proof the spender is safe, scans are not in an enclave.
+   */
+  async checkApproval(
+    token: Address,
+    spender: Address,
+    owner?: Address,
+  ): Promise<{
+    token: Address;
+    spender: Address;
+    owner: Address;
+    allowance: { raw: string; isUnlimited: boolean; decimals: number | null; display: string | null };
+    spenderScan: Awaited<ReturnType<EnclausClient["scanAddress"]>>;
+  }> {
+    for (const [label, value] of [["token", token], ["spender", spender], ["owner", owner]] as const) {
+      if (value !== undefined && !/^0x[0-9a-fA-F]{40}$/.test(value)) throw new EnclausError(400, `${label} must be 0x and 40 hex characters`);
+    }
+    const who = (owner ?? this.address) as Address;
+    const client = this.publicClient();
+    const raw = (await client.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [who, spender] })) as bigint;
+    let decimals: number | null = null;
+    try {
+      decimals = Number(await client.readContract({ address: token, abi: erc20Abi, functionName: "decimals" }));
+    } catch {
+      decimals = null;
+    }
+    // type(uint256).max and the common "max >> 1" both land above 2^255; no real balance reaches it.
+    const isUnlimited = raw >= 2n ** 255n;
+    const display = decimals !== null && !isUnlimited ? formatUnits(raw, decimals) : null;
+    const spenderScan = await this.scanAddress(spender);
+    return { token, spender, owner: who, allowance: { raw: raw.toString(), isUnlimited, decimals, display }, spenderScan };
   }
 
   private async commitmentOf(id: string): Promise<Hex> {
