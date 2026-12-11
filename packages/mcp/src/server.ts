@@ -23,7 +23,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, type Measure, PILOT_MAX_BOUNTY_USDG, v4PositionLiquiditySlot } from "@enclaus/sdk";
 
-const VERSION = "0.9.1";
+const VERSION = "0.10.0";
 
 /** The caveats every scan-by-address verdict must carry. */
 const SCAN_LIMITS = [
@@ -197,6 +197,50 @@ server.registerTool(
       notProofSafe: true,
       spenderContract: scan.checked ? scan.contractName : null,
       summary: scan.checked ? scan.summary : `Could not check the spender ${spender}: ${scan.reason}`,
+      candidatesTried: scan.checked ? scan.tried : 0,
+      exploit: scan.checked && scan.found ? scan.exploitSource : null,
+      reason: scan.reason,
+      limits: SCAN_LIMITS,
+    };
+  }),
+);
+
+server.registerTool(
+  "enclaus_check_upgrade",
+  {
+    title: "Check an upgradeable proxy before you keep trusting it",
+    description:
+      "For a contract behind an upgradeable proxy on Robinhood Chain, call this with the proxy address to see its CURRENT implementation and scan that code. Free and read-only — it never sends a transaction. It reads the proxy's EIP-1967 implementation slot (and the admin and beacon slots), then runs Kestrel on the implementation. Pass `knownImplementation` (the implementation this agent last saw) and `changed` tells you whether the proxy has been upgraded since — a proxy can be pointed at new code from under an allowance or a deposit, so re-check after any upgrade. `isProxy` is false when the address is not a recognised EIP-1967 proxy (nothing to scan). `implementationVerdict` is `exploit-found` (treat as unsafe), `none-found` (nothing this pass — NOT proof it is safe) or `could-not-check`. ALWAYS read `limits`.",
+    inputSchema: {
+      proxy: z.string().regex(/^0x[0-9a-fA-F]{40}$/).describe("The proxy contract address on Robinhood Chain"),
+      knownImplementation: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional().describe("The implementation address this agent last saw, to detect an upgrade since then"),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  tool(async ({ proxy, knownImplementation }: { proxy: string; knownImplementation?: string }) => {
+    const r = await client.checkUpgrade(proxy as `0x${string}`, knownImplementation as `0x${string}` | undefined);
+    if (!r.isProxy) {
+      return { proxy: r.proxy, isProxy: false, implementation: null, admin: r.admin, beacon: r.beacon, summary: `${proxy} has no EIP-1967 implementation slot, so it is not a recognised upgradeable proxy and there is no implementation to scan.`, limits: SCAN_LIMITS };
+    }
+    const scan = r.implementationScan!;
+    const upgradeWarning =
+      r.changed === true
+        ? "CHANGED: the proxy's implementation is NOT the knownImplementation you passed. The code behind this proxy was swapped — re-review it before trusting it, and re-check any allowance or deposit that assumed the old code."
+        : r.changed === false
+          ? "Unchanged: the implementation still matches the knownImplementation you passed."
+          : "No knownImplementation was given, so no upgrade could be detected. Save `implementation` and pass it next time to catch a swap.";
+    return {
+      proxy: r.proxy,
+      isProxy: true,
+      implementation: r.implementation,
+      admin: r.admin,
+      beacon: r.beacon,
+      changed: r.changed,
+      upgradeWarning,
+      implementationVerdict: !scan.checked ? "could-not-check" : scan.found ? "exploit-found" : "none-found",
+      notProofSafe: true,
+      implementationContract: scan.checked ? scan.contractName : null,
+      summary: scan.checked ? scan.summary : `Could not check the implementation ${r.implementation}: ${scan.reason}`,
       candidatesTried: scan.checked ? scan.tried : 0,
       exploit: scan.checked && scan.found ? scan.exploitSource : null,
       reason: scan.reason,

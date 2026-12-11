@@ -21,7 +21,8 @@ import { createScanService } from "../scan-api/src/service.ts";
 import { type PriceConfig, USDG, USDG_DOMAIN } from "../scan-api/src/x402.ts";
 
 const flag = (name: string) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined);
-const limit = Math.min(Number(flag("--limit") ?? 100), 200);
+const limit = Number(flag("--limit") ?? 100); // how many contracts to scan
+const skip = Number(flag("--skip") ?? 0); // how many of the newest to pass over first (already scanned)
 const SOURCIFY_GAP_MS = 4_000;
 const RETRY_AFTER_429_MS = 65_000;
 
@@ -47,14 +48,31 @@ async function politeFetch(input: string | URL | Request, init?: RequestInit): P
   }
 }
 
-// 1. The newest verified contracts on chain 4663.
-const listResponse = await politeFetch(`https://sourcify.dev/server/v2/contracts/4663?limit=${limit}&sort=desc`);
-if (!listResponse.ok) throw new Error(`Sourcify listing answered ${listResponse.status}`);
-const listed = ((await listResponse.json()) as { results: { address: string; verifiedAt: string }[] }).results;
+// 1. Verified contracts on chain 4663, newest first. Page through 200 at a time (afterMatchId), drop the
+//    first `skip`, keep `limit` unique addresses. Each page is one paced Sourcify request.
+interface Listed { address: string; verifiedAt: string; matchId: string }
 const seen = new Set<string>();
-const contracts = listed.filter((entry) => !seen.has(entry.address.toLowerCase()) && seen.add(entry.address.toLowerCase()));
+const contracts: { address: string; verifiedAt: string }[] = [];
+let after = "";
+let dropped = 0;
+while (contracts.length < limit) {
+  const url = `https://sourcify.dev/server/v2/contracts/4663?limit=200&sort=desc${after ? `&afterMatchId=${after}` : ""}`;
+  const listResponse = await politeFetch(url);
+  if (!listResponse.ok) throw new Error(`Sourcify listing answered ${listResponse.status}`);
+  const page = ((await listResponse.json()) as { results: Listed[] }).results;
+  if (page.length === 0) break;
+  for (const entry of page) {
+    const key = entry.address.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (dropped < skip) { dropped++; continue; }
+    if (contracts.length < limit) contracts.push({ address: entry.address, verifiedAt: entry.verifiedAt });
+  }
+  after = page.at(-1)!.matchId;
+  if (page.length < 200) break;
+}
 writeFileSync(path.join(outDir, "list.json"), JSON.stringify(contracts, null, 2));
-console.log(`${contracts.length} contracts listed (${listed.length} rows), newest ${contracts[0]?.verifiedAt}, oldest ${contracts.at(-1)?.verifiedAt}`);
+console.log(`${contracts.length} contracts to scan (skipped ${dropped} newest), newest ${contracts[0]?.verifiedAt}, oldest ${contracts.at(-1)?.verifiedAt}`);
 
 // 2. The scan service in-process: no payments, no caps (counters in a throwaway file).
 const price: PriceConfig = { amount: 100_000n, payTo: "0x00000000000000000000000000000000000000aa", asset: USDG, domain: USDG_DOMAIN, maxTimeoutSeconds: 120 };

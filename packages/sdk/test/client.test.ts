@@ -271,6 +271,90 @@ describe("EnclausClient", () => {
     }
   });
 
+  it("checks an upgradeable proxy: current implementation, change detection, beacon proxies, and non-proxies", async () => {
+    const SCAN = "https://scan.test";
+    const IMPL_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
+    const ADMIN_SLOT = "0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103";
+    const BEACON_SLOT = "0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50";
+    const proxy = "0x00000000000000000000000000000000000000f6";
+    const implA = "0x00000000000000000000000000000000000000a1";
+    const implB = "0x00000000000000000000000000000000000000b2";
+    const implC = "0x00000000000000000000000000000000000000c3";
+    const adminAddr = "0x00000000000000000000000000000000000000d4";
+    const beaconAddr = "0x00000000000000000000000000000000000000e5";
+    const ZERO = "0x" + "0".repeat(64);
+    const addrWord = (a: string | null) => (a ? "0x" + a.slice(2).toLowerCase().padStart(64, "0") : ZERO);
+    // Mutable per sub-case; the one JSON-RPC server reads these for eth_getStorageAt and the beacon call.
+    let implAddr: string | null = implA;
+    let adminSlot: string | null = adminAddr;
+    let beaconSlot: string | null = null;
+    let beaconImpl: string | null = null;
+    const rpc = createHttpServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const { id, method, params } = JSON.parse(Buffer.concat(chunks).toString());
+        let result = "0x0";
+        if (method === "eth_chainId") result = "0x1235";
+        else if (method === "eth_getStorageAt") {
+          const slot = String(params[1]).toLowerCase();
+          result = slot === IMPL_SLOT ? addrWord(implAddr) : slot === ADMIN_SLOT ? addrWord(adminSlot) : slot === BEACON_SLOT ? addrWord(beaconSlot) : ZERO;
+        } else if (method === "eth_call") {
+          // UpgradeableBeacon.implementation() selector 0x5c60da1b.
+          result = String(params[0].data ?? "").startsWith("0x5c60da1b") ? addrWord(beaconImpl) : "0x0";
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => rpc.listen(0, "127.0.0.1", resolve));
+    const RPC = `http://127.0.0.1:${(rpc.address() as AddressInfo).port}`;
+    const scanFetch = (async (input: RequestInfo | URL) => {
+      const tail = String(input).toLowerCase().split("/v1/scan-address/")[1];
+      const result = (found: boolean, name: string) => new Response(JSON.stringify({ found, summary: found ? "Exploitable. ..." : "No working exploit found. ... not an audit ...", exploitSource: found ? "contract Exploit {}" : null, tried: found ? 3 : 18, contractName: name, compiler: "0.8.24", reason: null }), { headers: { "content-type": "application/json" } });
+      if (tail === implA) return result(false, "VaultV1");
+      if (tail === implB) return result(true, "VaultV2");
+      if (tail === implC) return result(false, "BeaconLogic");
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    }) as typeof fetch;
+    try {
+      const me = new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), baseUrl: BASE, scanUrl: SCAN, rpcUrl: RPC, publishedBuildsUrl: PUBLISHED, fetchImpl: scanFetch, verifyQuote: async () => fake.quoteCheck });
+      // 1. A proxy still on the implementation the agent knew: changed is false, the implementation is scanned.
+      const same = await me.checkUpgrade(proxy as Hex, implA as Hex);
+      expect(same).toMatchObject({ isProxy: true, changed: false });
+      expect(same.implementation?.toLowerCase()).toBe(implA);
+      expect(same.admin?.toLowerCase()).toBe(adminAddr);
+      expect(same.beacon).toBeNull();
+      expect(same.implementationScan).toMatchObject({ checked: true, found: false, contractName: "VaultV1" });
+      // 2. The proxy was upgraded to new code since the agent last looked: changed is true, new code is scanned.
+      implAddr = implB;
+      const moved = await me.checkUpgrade(proxy as Hex, implA as Hex);
+      expect(moved.changed).toBe(true);
+      expect(moved.implementation?.toLowerCase()).toBe(implB);
+      expect(moved.implementationScan).toMatchObject({ found: true, contractName: "VaultV2" });
+      // 3. A beacon proxy: no implementation slot of its own; the beacon answers implementation().
+      implAddr = null;
+      beaconSlot = beaconAddr;
+      beaconImpl = implC;
+      const beacon = await me.checkUpgrade(proxy as Hex);
+      expect(beacon).toMatchObject({ isProxy: true, changed: null });
+      expect(beacon.implementation?.toLowerCase()).toBe(implC);
+      expect(beacon.beacon?.toLowerCase()).toBe(beaconAddr);
+      expect(beacon.implementationScan).toMatchObject({ contractName: "BeaconLogic" });
+      // 4. Not an EIP-1967 proxy: nothing to scan.
+      implAddr = null;
+      beaconSlot = null;
+      beaconImpl = null;
+      const plain = await me.checkUpgrade(proxy as Hex);
+      expect(plain).toMatchObject({ isProxy: false, implementation: null, beacon: null, changed: null, implementationScan: null });
+      // 5. Bad addresses are refused.
+      await expect(me.checkUpgrade("0x12" as never)).rejects.toThrow(/proxy must be 0x/);
+      await expect(me.checkUpgrade(proxy as Hex, "0xzz" as never)).rejects.toThrow(/knownImplementation must be 0x/);
+    } finally {
+      await new Promise((resolve) => rpc.close(() => resolve(undefined)));
+    }
+  });
+
   it("reports HTTP errors with their status", async () => {
     await expect(client().task("0000000000000000")).rejects.toBeInstanceOf(EnclausError);
   });

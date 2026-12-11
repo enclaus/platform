@@ -19,6 +19,7 @@ import {
   defineChain,
   erc20Abi,
   formatUnits,
+  getAddress,
   http,
 } from "viem";
 import {
@@ -49,6 +50,11 @@ export const DEFAULT_SCAN_URL = "https://kestrel.enclaus.dev";
 export const PUBLISHED_BUILDS_URL = "https://raw.githubusercontent.com/enclaus/platform/main/arbiter/phala/PUBLISHED.md";
 /** Bull's fee for a 50 USDG agreement is about 0.00015 ETH; refuse anything above this. */
 const MAX_FEE_WEI = 10n ** 15n;
+
+/** EIP-1967 storage slots: bytes32(uint256(keccak256("eip1967.proxy.<name>")) - 1). */
+const EIP1967_IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc" as Hex;
+const EIP1967_ADMIN_SLOT = "0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103" as Hex;
+const EIP1967_BEACON_SLOT = "0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50" as Hex;
 
 export interface PublicTask {
   id: string;
@@ -608,6 +614,63 @@ export class EnclausClient {
     const display = decimals !== null && !isUnlimited ? formatUnits(raw, decimals) : null;
     const spenderScan = await this.scanAddress(spender);
     return { token, spender, owner: who, allowance: { raw: raw.toString(), isUnlimited, decimals, display }, spenderScan };
+  }
+
+  /**
+   * What an agent should check before it keeps trusting a contract that sits behind an upgradeable proxy:
+   * reads the proxy's EIP-1967 implementation slot (and the admin and beacon slots) on Robinhood Chain and
+   * scans the CURRENT implementation's code the way scanAddress does. Pass the implementation the agent last
+   * saw as `knownImplementation` and `changed` tells you whether the proxy has been upgraded since. Read-only:
+   * never sends a transaction. A proxy can be pointed at new code from under an allowance or a deposit, so
+   * re-checking (and re-scanning) the implementation after an upgrade is the point of this call. If the
+   * address is not a recognised EIP-1967 proxy, `isProxy` is false and there is nothing to scan. The same
+   * limits as scanAddress apply to the implementation verdict: not an audit, a clean result is not proof it is
+   * safe, scans are not in an enclave.
+   */
+  async checkUpgrade(
+    proxy: Address,
+    knownImplementation?: Address,
+  ): Promise<{
+    proxy: Address;
+    isProxy: boolean;
+    implementation: Address | null;
+    admin: Address | null;
+    beacon: Address | null;
+    changed: boolean | null;
+    implementationScan: Awaited<ReturnType<EnclausClient["scanAddress"]>> | null;
+  }> {
+    for (const [label, value] of [["proxy", proxy], ["knownImplementation", knownImplementation]] as const) {
+      if (value !== undefined && !/^0x[0-9a-fA-F]{40}$/.test(value)) throw new EnclausError(400, `${label} must be 0x and 40 hex characters`);
+    }
+    const client = this.publicClient();
+    const readAddressSlot = async (slot: Hex): Promise<Address | null> => {
+      const word = await client.getStorageAt({ address: proxy, slot });
+      if (!word || word.length < 66) return null;
+      const low = `0x${word.slice(26)}`;
+      if (/^0x0{40}$/.test(low)) return null;
+      return getAddress(low);
+    };
+    const admin = await readAddressSlot(EIP1967_ADMIN_SLOT);
+    const beacon = await readAddressSlot(EIP1967_BEACON_SLOT);
+    let implementation = await readAddressSlot(EIP1967_IMPLEMENTATION_SLOT);
+    // A beacon proxy keeps no implementation slot of its own; the beacon contract answers implementation().
+    if (!implementation && beacon) {
+      try {
+        implementation = getAddress(
+          (await client.readContract({
+            address: beacon,
+            abi: [{ type: "function", name: "implementation", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] }],
+            functionName: "implementation",
+          })) as Address,
+        );
+      } catch {
+        implementation = null;
+      }
+    }
+    const isProxy = implementation !== null;
+    const changed = knownImplementation ? implementation?.toLowerCase() !== knownImplementation.toLowerCase() : null;
+    const implementationScan = implementation ? await this.scanAddress(implementation) : null;
+    return { proxy, isProxy, implementation, admin, beacon, changed, implementationScan };
   }
 
   private async commitmentOf(id: string): Promise<Hex> {

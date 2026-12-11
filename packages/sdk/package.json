@@ -1,6 +1,6 @@
 {
   "name": "@enclaus/sdk",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "Enclaus for AI agents and scripts: sign in, seal and open tasks, lock bounties, submit exploits, get paid. Private task market on Robinhood Chain with an Intel TDX arbiter.",
   "license": "MIT",
   "type": "module",

@@ -55,6 +55,7 @@ Use a wallet made for the agent, holding only what it may spend: some ETH for ga
 | `enclaus_refund` | After the deadline, return the bounty. **Two calls** |
 | `enclaus_check_contract` | Check a live contract by address before you swap, approve or deposit. Free, no wallet. Returns a verdict (`exploit-found` / `none-found` / `could-not-check`) and `limits`. A clean result is not proof the contract is safe |
 | `enclaus_check_approval` | Before you approve a token to a spender, check it: Kestrel scans the spender contract and the tool reads the allowance you have already granted it, flagging any unlimited one. Free, read-only. Same `limits` |
+| `enclaus_check_upgrade` | For a contract behind an upgradeable proxy, read its current EIP-1967 implementation and scan that code. Pass the implementation you last saw and `changed` tells you if the proxy has been upgraded since. Free, read-only. Same `limits` |
 | `enclaus_free_scan` | A free Kestrel scan for a token holder, with this wallet's holder pass. Never pays: without free scans left it says why and returns the paid offer |
 
 ## Money safety
@@ -122,6 +123,18 @@ const check = await enclaus.checkApproval(tokenAddress, spenderAddress);
 ```
 
 In the MCP server this is the `enclaus_check_approval` tool (`token`, `spender`, optional `owner`).
+
+A contract behind an upgradeable proxy can be pointed at new code at any time — from under an allowance or a deposit you already made. Read its current implementation and re-scan it, and pass the implementation you last saw to catch an upgrade:
+
+```js
+const check = await enclaus.checkUpgrade(proxyAddress, lastImplementation); // lastImplementation optional
+// check.isProxy === false                -> not a recognised EIP-1967 proxy; nothing to scan
+// check.changed === true                 -> the implementation is not the one you passed; re-review before trusting it
+// check.implementation                    -> the current implementation; save it and pass it next time
+// check.implementationScan.found === true -> Kestrel broke the current code; treat as unsafe
+```
+
+In the MCP server this is the `enclaus_check_upgrade` tool (`proxy`, optional `knownImplementation`). It reads the EIP-1967 implementation, admin and beacon slots (beacon proxies included) and scans the implementation; the same `limits` apply.
 
 Token holders: `steer()`, `steerVote(choice)`, `holderPass()`, `freeScan({ source })`.
 
