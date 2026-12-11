@@ -158,6 +158,8 @@ export interface ClientOptions {
   publishedBuildsUrl?: string;
   /** Kestrel's scan API (default https://kestrel.enclaus.dev). */
   scanUrl?: string;
+  /** A Kestrel partner key: sent as X-Partner-Key on scanAddress, for your own daily quota. */
+  partnerKey?: string;
   /** Test seams. */
   fetchImpl?: typeof fetch;
   verifyQuote?: typeof verifyQuoteWithIntel;
@@ -180,6 +182,7 @@ export class EnclausClient {
   private readonly rpcUrl: string;
   private readonly publishedBuildsUrl: string;
   private readonly scanUrl: string;
+  private readonly partnerKey: string | undefined;
   private readonly verifyQuote: typeof verifyQuoteWithIntel;
   private cookie: string | null = null;
   private key: KeyPair | null = null;
@@ -193,6 +196,7 @@ export class EnclausClient {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.publishedBuildsUrl = options.publishedBuildsUrl ?? PUBLISHED_BUILDS_URL;
     this.scanUrl = (options.scanUrl ?? DEFAULT_SCAN_URL).replace(/\/$/, "");
+    this.partnerKey = options.partnerKey?.trim() || undefined;
     this.verifyQuote = options.verifyQuote ?? verifyQuoteWithIntel;
   }
 
@@ -544,7 +548,7 @@ export class EnclausClient {
     | { checked: false; reason: string; kind: "not-verified" | "multi-file" | "fetch-failed" | "busy" | "quota" | "unscannable" }
   > {
     if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new EnclausError(400, "address must be 0x and 40 hex characters");
-    const response = await this.fetchImpl(`${this.scanUrl}/v1/scan-address/${address}`, { headers: { accept: "application/json" } });
+    const response = await this.fetchImpl(`${this.scanUrl}/v1/scan-address/${address}`, { headers: { accept: "application/json", ...(this.partnerKey ? { "x-partner-key": this.partnerKey } : {}) } });
     const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (response.status === 200) {
       return {

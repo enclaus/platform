@@ -8,6 +8,7 @@
 //   ENCLAUS_MAX_BOUNTY   largest bounty this server will lock per task, USDG (default 5, at most 50)
 //   ENCLAUS_URL          default https://enclaus.dev
 //   ENCLAUS_RPC_URL      Robinhood Chain RPC, default https://rpc.mainnet.chain.robinhood.com
+//   ENCLAUS_PARTNER_KEY  optional Kestrel partner key: enclaus_check_contract uses your own daily quota instead of the free per-IP limit
 //
 // Money safety: tools that send transactions (lock, refund) work in two calls. The first returns
 // a plain summary and a confirmId; only a second call with that confirmId sends anything, within
@@ -22,7 +23,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, type Measure, PILOT_MAX_BOUNTY_USDG, v4PositionLiquiditySlot } from "@enclaus/sdk";
 
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 
 function loadKey(): `0x${string}` {
   const raw = (process.env.ENCLAUS_PRIVATE_KEY ?? (process.env.ENCLAUS_KEY_FILE ? readFileSync(process.env.ENCLAUS_KEY_FILE, "utf8") : "")).trim();
@@ -33,7 +34,7 @@ function loadKey(): `0x${string}` {
 }
 
 const maxBounty = Math.min(Number(process.env.ENCLAUS_MAX_BOUNTY ?? 5), Number(PILOT_MAX_BOUNTY_USDG));
-const client = new EnclausClient({ account: privateKeyToAccount(loadKey()), baseUrl: process.env.ENCLAUS_URL, rpcUrl: process.env.ENCLAUS_RPC_URL });
+const client = new EnclausClient({ account: privateKeyToAccount(loadKey()), baseUrl: process.env.ENCLAUS_URL, rpcUrl: process.env.ENCLAUS_RPC_URL, partnerKey: process.env.ENCLAUS_PARTNER_KEY });
 
 /** Pending money actions, by confirmId. */
 const pending = new Map<string, { kind: "lock"; plan: LockPlan; expires: number } | { kind: "refund"; taskId: string; expires: number }>();

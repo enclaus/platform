@@ -57,6 +57,7 @@ web/.vendor-dev/
 .blockscout-api-key
 .sigil-kept-claim-key
 .kept-partner-key
+.omen-partner-key
 
 # Claude Code session worktrees
 .claude/worktrees/

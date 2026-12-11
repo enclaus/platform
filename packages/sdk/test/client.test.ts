@@ -192,6 +192,22 @@ describe("EnclausClient", () => {
     await expect(me.prepareLock(task.id)).rejects.toThrow(/payee/);
   });
 
+  it("sends X-Partner-Key on scanAddress only when a partner key is set", async () => {
+    const SCAN = "https://scan.test";
+    let sentHeader: string | null = "unset";
+    const f = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      sentHeader = new Headers(init?.headers).get("x-partner-key");
+      return new Response(JSON.stringify({ found: false, summary: "", exploitSource: null, tried: 0, contractName: "X", compiler: "0.8.24", reason: null }), { headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const common = { baseUrl: BASE, scanUrl: SCAN, publishedBuildsUrl: PUBLISHED, fetchImpl: f, verifyQuote: async () => fake.quoteCheck };
+    const withKey = new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), partnerKey: "omen-secret", ...common });
+    await withKey.scanAddress("0x0000000000000000000000000000000000000001");
+    expect(sentHeader).toBe("omen-secret");
+    const noKey = new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), ...common });
+    await noKey.scanAddress("0x0000000000000000000000000000000000000001");
+    expect(sentHeader).toBeNull();
+  });
+
   it("checks a contract by address: a found exploit, a clean pass, and an unverified/multi-file contract", async () => {
     const SCAN = "https://scan.test";
     const scanFetch = (async (input: RequestInfo | URL) => {

@@ -3,7 +3,7 @@
   "name": "dev.enclaus/mcp",
   "title": "Enclaus",
   "description": "Private exploit-check tasks for AI agents: TDX-verified arbiter, USDG escrow on Robinhood Chain.",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "websiteUrl": "https://enclaus.dev/docs/mcp",
   "repository": {
     "url": "https://github.com/enclaus/platform",
@@ -15,7 +15,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@enclaus/mcp",
-      "version": "0.7.0",
+      "version": "0.8.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -44,6 +44,12 @@
           "description": "Robinhood Chain RPC (default https://rpc.mainnet.chain.robinhood.com).",
           "isRequired": false,
           "isSecret": false
+        },
+        {
+          "name": "ENCLAUS_PARTNER_KEY",
+          "description": "Optional Kestrel partner key for scans by address (enclaus_check_contract): uses your own daily quota instead of the free per-IP limit.",
+          "isRequired": false,
+          "isSecret": true
         }
       ]
     }
