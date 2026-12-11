@@ -135,6 +135,19 @@ describe("helpers", () => {
       { template: "funds-leave", asset: { kind: "erc20", getter: "token()" } },
     ]);
   });
+
+  it("does not make a role out of a constant address (a pure getter) or a native-token placeholder", () => {
+    const abi = [
+      { type: "function", name: "owner", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] }, // a real, mutable role
+      { type: "function", name: "factory", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] }, // a real role
+      { type: "function", name: "ETH", stateMutability: "pure", inputs: [], outputs: [{ type: "address" }] }, // a constant sentinel, not a role
+      { type: "function", name: "WETH", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] }, // placeholder name, skip even as a view
+    ];
+    const roles = likelyConditions(null, [{ ...contract("T", 0), abi }]).filter((c) => c.template === "role-taken").map((c) => (c as { getter: string }).getter);
+    expect(roles).toEqual(["owner()", "factory()"]);
+    expect(roles).not.toContain("ETH()");
+    expect(roles).not.toContain("WETH()");
+  });
 });
 
 describe("fallbacks for a caller's Scenario", () => {

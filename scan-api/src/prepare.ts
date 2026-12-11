@@ -334,15 +334,18 @@ ${fundingLines(abi, dialect).join("\n")}
 `;
 }
 
-const addressViews = (abi: readonly unknown[]) =>
+/** A zero-arg getter that returns an address, and whether it is a constant (a `pure` getter, so not a role). */
+const addressViews = (abi: readonly unknown[]): { getter: string; constant: boolean }[] =>
   (abi as AbiFunction[])
     .filter((fn) => fn.type === "function" && (fn.stateMutability === "view" || fn.stateMutability === "pure") && fn.inputs.length === 0 && fn.outputs.length === 1 && fn.outputs[0].type === "address")
-    .map((fn) => `${fn.name}()`);
+    .map((fn) => ({ getter: `${fn.name}()`, constant: fn.stateMutability === "pure" }));
 
 const hasBalanceOf = (abi: readonly unknown[]) =>
   (abi as AbiFunction[]).some((fn) => fn.type === "function" && fn.name === "balanceOf" && fn.inputs.length === 1 && fn.inputs[0].type === "address");
 
 const TOKEN_GETTER = /^(token|asset|underlying|stakingToken|rewardToken|want)\(\)$/i;
+// Well-known non-role placeholders (a native-token sentinel, the zero/burn address): "becoming" one is meaningless.
+const PLACEHOLDER_GETTER = /^(eth|weth|native|native_?token|zero|dead|burn)\(\)$/i;
 
 /** The caller's condition first, then the likely ones for these contracts, without duplicates. */
 export function likelyConditions(given: Condition | null, contracts: ContractInfo[]): Condition[] {
@@ -364,9 +367,13 @@ export function likelyConditions(given: Condition | null, contracts: ContractInf
   if (given) add(given);
   add({ template: "funds-leave", asset: { kind: "eth" } });
   if (abis.some(hasBalanceOf)) add({ template: "funds-leave", asset: { kind: "erc20" } });
-  for (const getter of new Set(abis.flatMap(addressViews))) {
+  // Dedupe getters across contracts; a getter counts as constant only if every contract exposes it as pure.
+  const getters = new Map<string, boolean>();
+  for (const { getter, constant } of abis.flatMap(addressViews)) getters.set(getter, (getters.get(getter) ?? true) && constant);
+  for (const [getter, constant] of getters) {
     if (TOKEN_GETTER.test(getter)) add({ template: "funds-leave", asset: { kind: "erc20", getter } });
-    else add({ template: "role-taken", getter });
+    // A constant address (e.g. a native-ETH sentinel) or a known placeholder is not a role that can be taken.
+    else if (!constant && !PLACEHOLDER_GETTER.test(getter)) add({ template: "role-taken", getter });
   }
   return list.slice(0, 12);
 }
