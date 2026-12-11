@@ -106,6 +106,22 @@ For every attempt the arbiter:
 
 There are no cheat codes: the exploit can only do what a real contract can do. The arbiter has no outside network during a check, apart from the pinned fork reads for a deployed-contract task.
 
+## Replay a check locally
+
+You can run exactly the same check on your own machine, with no arbiter, no escrow and no payment. It is the quickest way to **verify a fix**: when Enclaus finds an exploit against your contract, patch the contract and replay the same exploit to prove the condition no longer comes true before you redeploy. Workers can use it too, to test an exploit before spending an attempt.
+
+It needs `forge` and `anvil` on your PATH (Foundry). From a checkout of the public repo:
+
+```bash
+# Prove a fix closes the exploit: exit 0 = fix holds, exit 1 = still exploitable.
+node scripts/replay-exploit.ts \
+  --target Fixed.sol \        # your (patched) source, with a Scenario that deploys it
+  --exploit Exploit.sol \     # the exploit Enclaus found
+  --condition @case.json      # { "condition": …, "scenarioEth": … }, or inline JSON
+```
+
+It compiles once and runs the exploit twice on fresh chains, the same as the arbiter, and prints `FIX HOLDS`, `STILL EXPLOITABLE`, or an `INVALID` / `INCONSISTENT` reading. This proves only whether that one exploit works against that one source: it is not an audit, and a fix holding here does not prove the contract is safe.
+
 ## Tips for a good task
 
 - **Make the scenario realistic.** Seed the deposits, balances and roles a real attacker would find.

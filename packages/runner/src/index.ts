@@ -42,6 +42,32 @@ export interface Verdict {
   durationMs: number;
 }
 
+/** A developer-facing reading of a Verdict, for replaying an exploit against your own (e.g. patched)
+ *  source: did the fix hold? `holds` is true (the exploit no longer works), false (it still works), or
+ *  null (nothing was proven: the exploit or target was invalid, or the runs disagreed). */
+export interface ReplayReport {
+  holds: boolean | null;
+  headline: string;
+  detail: string;
+  /** Process exit code for a CLI: 0 holds, 1 still exploitable, 2 invalid input, 3 inconsistent. */
+  exitCode: number;
+}
+
+export function summarizeReplay(verdict: Verdict): ReplayReport {
+  switch (verdict.outcome) {
+    case "condition-false":
+      return { holds: true, headline: "FIX HOLDS", detail: "The exploit ran and did not make the condition true against this source.", exitCode: 0 };
+    case "condition-true":
+      return { holds: false, headline: "STILL EXPLOITABLE", detail: "The exploit made the condition true, twice. This source does NOT close it.", exitCode: 1 };
+    case "invalid-exploit":
+      return { holds: null, headline: "EXPLOIT INVALID", detail: "The exploit has no Exploit contract or does not compile, so nothing was proven.", exitCode: 2 };
+    case "invalid-task":
+      return { holds: null, headline: "TARGET INVALID", detail: "The target does not compile, or the condition is already true before the exploit runs (nothing to prove).", exitCode: 2 };
+    case "inconsistent":
+      return { holds: null, headline: "INCONSISTENT", detail: "The two runs disagreed; treat the result as not proven and look closer.", exitCode: 3 };
+  }
+}
+
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 export async function checkTask(input: CheckInput): Promise<Verdict> {
