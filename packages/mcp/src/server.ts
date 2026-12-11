@@ -23,7 +23,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, type Measure, PILOT_MAX_BOUNTY_USDG, v4PositionLiquiditySlot } from "@enclaus/sdk";
 
-const VERSION = "0.9.0";
+const VERSION = "0.9.1";
 
 /** The caveats every scan-by-address verdict must carry. */
 const SCAN_LIMITS = [
@@ -167,7 +167,7 @@ server.registerTool(
   {
     title: "Check a spender before you approve a token",
     description:
-      "Before this agent approves an ERC-20 token to a spender contract on Robinhood Chain, call this with the token and spender addresses. Free and read-only — it never sends a transaction. It does two things: (1) Kestrel fetches the spender's verified source and tries real exploits on a fresh chain, and (2) it reads what this wallet (or `owner`) has ALREADY approved to that spender, flagging any unlimited allowance still open. An approval is where most agent wallets get drained. `spenderVerdict` is `exploit-found` (treat the spender as unsafe), `none-found` (nothing this pass — NOT proof it is safe) or `could-not-check`. ALWAYS read `limits`.",
+      "Before this agent approves an ERC-20 token to a spender contract on Robinhood Chain, call this with the token and spender addresses. Free and read-only — it never sends a transaction. It does two things: (1) Kestrel fetches the spender's verified source and tries real exploits on a fresh chain, and (2) it reads what this wallet (or `owner`) has ALREADY approved to that spender, flagging any unlimited allowance still open. An unlimited approval to the wrong spender is a common way agent wallets get drained. `spenderVerdict` is `exploit-found` (treat the spender as unsafe), `none-found` (nothing this pass — NOT proof it is safe) or `could-not-check`. ALWAYS read `limits`.",
     inputSchema: {
       token: z.string().regex(/^0x[0-9a-fA-F]{40}$/).describe("The ERC-20 token address"),
       spender: z.string().regex(/^0x[0-9a-fA-F]{40}$/).describe("The contract the token would be approved to"),

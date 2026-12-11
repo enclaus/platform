@@ -575,8 +575,9 @@ export class EnclausClient {
   /**
    * What an agent should know before it approves a token to a spender contract, free and read-only (never
    * sends a transaction): the exploit scan of the spender (same as scanAddress), plus the allowance this wallet
-   * (or `owner`) has ALREADY granted that spender, with an unlimited allowance flagged. An approval is where
-   * most agent wallets get drained, so this is the check to run first. The same limits as scanAddress apply to
+   * (or `owner`) has ALREADY granted that spender, with an unlimited allowance flagged. An unlimited approval to
+   * the wrong spender is a common way agent wallets get drained, so this is the check to run first. The same
+   * limits as scanAddress apply to
    * the spender verdict: not an audit, a clean result is not proof the spender is safe, scans are not in an enclave.
    */
   async checkApproval(

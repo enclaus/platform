@@ -112,7 +112,7 @@ const check = await enclaus.scanAddress("0x…");   // the contract you are abou
 
 In the MCP server this is the `enclaus_check_contract` tool. A clean result is not an audit and does not prove the contract is safe; the contract must be verified (single or multi-file), and a few that need viaIR or a complex setup still come back `could-not-check`.
 
-An approval is where most agent wallets get drained, so before you approve a token to a spender you can check the spender and your current allowance in one call (free, read-only, no transaction):
+An unlimited approval to the wrong spender is a common way agent wallets get drained, so before you approve a token to a spender you can check the spender and your current allowance in one call (free, read-only, no transaction):
 
 ```js
 const check = await enclaus.checkApproval(tokenAddress, spenderAddress);
