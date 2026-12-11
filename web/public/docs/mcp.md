@@ -104,7 +104,7 @@ Before a transaction, an agent can check a live contract by address (free, no wa
 
 ```js
 const check = await enclaus.scanAddress("0x…");   // the contract you are about to use
-// check.checked === false  -> could not check (unverified, multi-file, or busy)
+// check.checked === false  -> could not check (unverified, could not be prepared, or busy)
 // check.found === true      -> Kestrel wrote a working exploit; treat as unsafe
 // check.found === false     -> nothing found this pass; NOT proof the contract is safe
 ```

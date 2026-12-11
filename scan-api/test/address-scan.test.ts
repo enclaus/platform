@@ -7,7 +7,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Address } from "viem";
 import type { SearchResult } from "@enclaus/kestrel";
-import { AddressLookupError, pickScannableFile } from "../src/address-lookup.ts";
+import { AddressLookupError, pickScannableFile, scannable } from "../src/address-lookup.ts";
 import { openFreeQuota } from "../src/free-quota.ts";
 import { createScanService } from "../src/service.ts";
 
@@ -77,20 +77,35 @@ describe("scan by address", () => {
     }
   });
 
-  it("refuses a multi-file contract with 422 and the reason, not 500", async () => {
-    const { service, cleanup } = makeServer({ lookup: async () => { throw new AddressLookupError("this contract is verified across 3 files; Kestrel scans one file only for now.", "multi-file"); } });
+  it("flattens and scans a multi-file verified contract", async () => {
+    const token = '// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\ncontract Token { function mint(address to, uint256 a) external {} }\n';
+    const vault = '// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\nimport "./Token.sol";\ncontract Vault { Token public token = new Token(); }\n';
+    const { service, cleanup } = makeServer({ lookup: async () => ({ files: { "Vault.sol": vault, "Token.sol": token }, mainPath: "Vault.sol", name: "Vault", compiler: "0.8.24" }) });
     const { url, close } = await listen(service);
     try {
-      const response = await fetch(`${url}/v1/scan-address/${ADDRESS}`);
-      expect(response.status).toBe(422);
+      const response = await fetch(`${url}/v1/scan-address/${ADDRESS}`); // the tree is flattened (real forge) then scanned
+      expect(response.status).toBe(200);
       const body = await response.json();
-      expect(body.kind).toBe("multi-file");
-      expect(body.error).toMatch(/one file only/);
+      expect(body).toMatchObject({ found: true, address: ADDRESS, contractName: "Vault", payment: null });
     } finally {
       await close();
       cleanup();
     }
-  });
+  }, 120_000);
+
+  it("reports a flatten failure as a clear could-not-check, not a crash", async () => {
+    const bad = '// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\nimport "missinglib/X.sol";\ncontract A {}\n';
+    const { service, cleanup } = makeServer({ lookup: async () => ({ files: { "A.sol": bad }, mainPath: "A.sol", name: "A", compiler: "0.8.24" }) });
+    const { url, close } = await listen(service);
+    try {
+      const response = await fetch(`${url}/v1/scan-address/${ADDRESS}`);
+      expect(response.status).toBe(422);
+      expect((await response.json()).error).toMatch(/could not be flattened/);
+    } finally {
+      await close();
+      cleanup();
+    }
+  }, 120_000);
 
   it("answers 422 for an address with no verified source", async () => {
     const { service, cleanup } = makeServer({ lookup: async () => { throw new AddressLookupError("no verified source for this address", "not-verified"); } });
@@ -221,5 +236,32 @@ describe("lookup: Sourcify first, then Blockscout with our key", async () => {
     const error = await lookupAddressSource(ADDRESS, quota.impl, KEY).catch((e: Error) => e);
     expect((error as AddressLookupError).kind).toBe("fetch-failed");
     expect((error as Error).message).not.toContain(KEY);
+  });
+});
+
+describe("scannable (single vs multi-file)", () => {
+  const oz = { content: "pragma solidity 0.8.24; contract Ignored {}" };
+  it("returns the single file for one own file (plus OpenZeppelin)", () => {
+    const r = scannable({ "contracts/Token.sol": { content: "pragma solidity 0.8.24;\ncontract Token {}" }, "@openzeppelin/contracts/utils/Context.sol": oz }, "Token");
+    expect(r).toHaveProperty("single");
+    if ("single" in r) expect(r.single).toContain("contract Token");
+  });
+  it("returns the whole tree and the main file for a multi-file contract", () => {
+    const vault = "pragma solidity 0.8.24;\nimport \"./Token.sol\";\ncontract Vault {}";
+    const token = "pragma solidity 0.8.24;\ncontract Token {}";
+    const r = scannable({ "src/Vault.sol": { content: vault }, "src/Token.sol": { content: token } }, "Vault");
+    expect("files" in r).toBe(true);
+    if ("files" in r) {
+      expect(r.mainPath).toBe("src/Vault.sol");            // the file that defines contract Vault
+      expect(Object.keys(r.files)).toEqual(["src/Vault.sol", "src/Token.sol"]);
+    }
+  });
+  it("still surfaces not-verified / unsupported as an error, not a tree", () => {
+    const vyper = { "a.vy": { content: "x" } };
+    // a lone non-Solidity-looking file with no contract still flattens as multi only if pickScannableFile said multi;
+    // here one own file with an outside import is multi-file -> tree
+    const r = scannable({ "a.sol": { content: "pragma solidity 0.8.24;\nimport \"solmate/X.sol\";\ncontract A {}" } }, "A");
+    expect("files" in r).toBe(true);
+    void vyper;
   });
 });

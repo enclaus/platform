@@ -534,8 +534,8 @@ html { overflow-x: clip; }   /* the full-width wave must never widen the page on
   .hero--lens canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; }
   .hero--lens .hero__inner, .hero--lens .ticker { position: relative; z-index: 1; }
   .hero--lens .hero__inner { grid-template-columns: minmax(0, 1fr); pointer-events: none; }
-  .hero--lens .hero__copy { pointer-events: auto; max-width: 640px; padding: 20px 32px 24px; margin-left: -32px; background: radial-gradient(ellipse at 30% 50%, rgb(31 105 194 / 0.92) 40%, rgb(31 105 194 / 0) 75%); }
-  .hero--lens h1 { font-size: clamp(44px, 5.6vw, 78px); max-width: 11ch; }
+  .hero--lens .hero__copy { pointer-events: auto; max-width: 760px; padding: 20px 32px 24px; margin-left: -32px; background: radial-gradient(ellipse at 30% 50%, rgb(31 105 194 / 0.92) 40%, rgb(31 105 194 / 0) 75%); }
+  .hero--lens h1 { font-size: clamp(40px, 4.6vw, 66px); max-width: 15ch; }
   /* Hidden only while the lens script plays its intro (it adds .is-intro): without the script the copy
    is simply visible, and the script also reveals it on a timer if animation frames are paused. */
 .hero--lens .hero__copy > * { transition: opacity 700ms var(--ease), transform 700ms var(--ease); }

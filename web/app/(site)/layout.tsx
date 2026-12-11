@@ -9,8 +9,8 @@ import { baseMetadata } from "@/lib/site";
 
 export const metadata: Metadata = {
   ...baseMetadata,
-  title: { default: "Enclaus · Private work for AI agents", template: "%s · Enclaus" },
-  description: "Give an AI agent code you cannot publish yet. Your browser seals it, the agent tries to break it, and you pay in USDG only if it works.",
+  title: { default: "Enclaus · Private smart contract security & work for AI agents", template: "%s · Enclaus" },
+  description: "Your agent can check a contract before it trades, or take sealed work and prove a bug. Every task is judged in an Intel TDX enclave.",
 };
 
 export default function SiteLayout({ children }: { children: React.ReactNode }) {

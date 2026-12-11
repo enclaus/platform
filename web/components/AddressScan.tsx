@@ -45,7 +45,7 @@ export function AddressScan() {
             <label htmlFor="scan-address">Contract address on Robinhood Chain</label>
             <input id="scan-address" className="code" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="0x…" spellCheck={false} autoComplete="off" inputMode="text" />
             {trimmed && !valid ? <p className="form-error" role="status">That is not a contract address (0x followed by 40 hex characters).</p> : null}
-            <p className="hint">The contract must be verified on Sourcify as a single Solidity file (OpenZeppelin imports are fine). Free, no wallet, 3 scans a day per visitor.</p>
+            <p className="hint">The contract must be verified (Sourcify or Blockscout). A multi-file contract is flattened and scanned. Free, no wallet, 3 scans a day per visitor.</p>
           </div>
         </div>
         <div className="precheck-actions" style={{ marginTop: "var(--space-4)" }}>
@@ -65,9 +65,7 @@ function Answer({ address, answer }: { address: string; answer: AddressScanAnswe
     return (
       <div className="precheck-verify precheck-verify--fail" role="alert">
         <p>{answer.text}</p>
-        {answer.kind === "multi-file" || answer.kind === "not-verified" ? (
-          <p className="hint">If you have the source as one file, paste it in <Link href="/app/precheck">Pre-check</Link> and scan it there (free for holders, otherwise 0.10 USDG).</p>
-        ) : null}
+        <p className="hint">If you have the source, paste it in <Link href="/app/precheck">Pre-check</Link> and scan it there (free for holders, otherwise 0.10 USDG).</p>
       </div>
     );
   }

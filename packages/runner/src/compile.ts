@@ -80,7 +80,36 @@ export async function removeWorkdir(workdir: string): Promise<void> {
   await rm(workdir, { recursive: true, force: true });
 }
 
+export type FlattenResult =
+  | { ok: true; source: string; workdir: string }
+  | { ok: false; message: string; workdir: string };
+
+/**
+ * Flattens a verified multi-file contract into one self-contained Solidity source, so the single-file
+ * scan pipeline can take it. Writes every file at its own path, resolves @openzeppelin like compile(),
+ * and runs `forge flatten` on the main file. Imports it cannot resolve (other libraries) fail here with
+ * the compiler's own message, reported upstream as "could not be scanned". Caller removes the workdir.
+ */
+export async function flattenSources(files: Record<string, string>, mainPath: string, remappings: string[] = [], timeoutMs = 120_000): Promise<FlattenResult> {
+  const workdir = await mkdtemp(path.join(tmpdir(), "enclaus-flatten-"));
+  // Files are written at their own verified paths from the workdir root, and the project's own
+  // remappings (from the verification, e.g. @uniswap/v4-core/=...) are applied, so imports resolve the
+  // same way they did when the contract was verified. Flatten does not compile, so optimizer/viaIR/evm
+  // settings do not matter here; a contract that then needs them to compile is reported upstream.
+  const toml = `[profile.default]\nsrc = "."\nout = "out"\nlibs = []\noptimizer = false\nauto_detect_solc = true\nauto_detect_remappings = false\nallow_paths = ["."]\n${remappings.length ? `remappings = [${remappings.map((r) => JSON.stringify(r)).join(", ")}]\n` : ""}`;
+  await writeFile(path.join(workdir, "foundry.toml"), toml);
+  for (const [rel, content] of Object.entries(files)) {
+    const full = path.join(workdir, rel);
+    await mkdir(path.dirname(full), { recursive: true });
+    await writeFile(full, content);
+  }
+  const result = await runCommand("forge", ["flatten", mainPath, "--root", workdir], { cwd: workdir, timeoutMs });
+  if (result.timedOut) return { ok: false, message: "forge flatten timed out", workdir };
+  if (result.code !== 0 || result.stdout.trim().length === 0) return { ok: false, message: trimOutput(`${result.stdout}\n${result.stderr}`) || "forge flatten produced no output", workdir };
+  return { ok: true, source: result.stdout, workdir };
+}
+
 function trimOutput(output: string): string {
   // Keep the compiler's message but drop the local temp path, which says nothing useful.
-  return output.replace(/[A-Za-z]:[\\/][^\s"']*enclaus-check-[^\\/\s"']+[\\/]/g, "").trim().slice(0, 2000);
+  return output.replace(/[A-Za-z]:[\\/][^\s"']*enclaus-(check|flatten)-[^\\/\s"']+[\\/]/g, "").trim().slice(0, 2000);
 }

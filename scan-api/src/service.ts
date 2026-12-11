@@ -21,7 +21,8 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import { type Address, isAddress } from "viem";
 import { type Condition, validateCondition } from "@enclaus/core";
 import type { SearchInput, SearchResult } from "@enclaus/kestrel";
-import { AddressLookupError, lookupAddressSource } from "./address-lookup.ts";
+import { type AddressSource, AddressLookupError, lookupAddressSource } from "./address-lookup.ts";
+import { flattenSources, removeWorkdir } from "@enclaus/runner";
 import { PrepareError, type Prepared, prepareScan } from "./prepare.ts";
 import type { FreeQuota } from "./free-quota.ts";
 import { HolderPassError, parseHolderPass, utcDay, verifyHolderPass } from "./holder-pass.ts";
@@ -207,7 +208,7 @@ export function createScanService(options: ServiceOptions): Server {
       ? { perDay: options.freeScans.quota.perDay, minTokens: options.freeScans.minTokens, token: options.freeScans.tokenSymbol, resets: "00:00 UTC", how: "Send header X-Holder-Pass: <wallet>.<validUntil>.<signature>, a signed holder pass (see the docs). Without free scans left, the normal payment offer comes back." }
       : null,
     addressScans: options.addressScans
-      ? { endpoint: `${options.publicUrl.replace(/\/$/, "")}/v1/scan-address/<address>`, perIpPerDay: options.addressScans.perIp.perDay, totalPerDay: options.addressScans.total.perDay, note: "GET, no wallet, free. Only for a contract verified on Sourcify as a single Solidity file (OpenZeppelin imports are fine)." }
+      ? { endpoint: `${options.publicUrl.replace(/\/$/, "")}/v1/scan-address/<address>`, perIpPerDay: options.addressScans.perIp.perDay, totalPerDay: options.addressScans.total.perDay, note: "GET, no wallet, free. For a contract verified on Sourcify or Blockscout; a multi-file contract is flattened and scanned." }
       : null,
     docs: "https://enclaus.dev/docs/scan-api",
     relayer: options.relayer,
@@ -365,7 +366,7 @@ export function createScanService(options: ServiceOptions): Server {
           addressScans.total.release("all", day);
         };
         if (waiting >= maxWaiting) return send(res, 503, { error: "busy: try again in a minute" });
-        let looked: { source: string; name: string; compiler: string };
+        let looked: AddressSource;
         try {
           looked = await (addressScans.lookup ?? lookupAddressSource)(address);
         } catch (error) {
@@ -377,9 +378,23 @@ export function createScanService(options: ServiceOptions): Server {
         try {
           const outcome = await inSlot(async () => {
             const started = Date.now();
+            // A multi-file verified contract is flattened into one self-contained source first; a
+            // flatten failure (an import we cannot resolve, a size cap) is a clear could-not-check, before any quota is used.
+            let scanSource: string;
+            if (looked.source !== undefined) {
+              scanSource = looked.source;
+            } else {
+              const flat = await flattenSources(looked.files!, looked.mainPath!, looked.remappings);
+              try {
+                if (!flat.ok) throw new HttpError(422, `${looked.name} is verified across several files and could not be flattened to scan: ${flat.message}`, "flatten-failed");
+                scanSource = flat.source;
+              } finally {
+                await removeWorkdir(flat.workdir);
+              }
+            }
             let prepared: Prepared;
             try {
-              prepared = await prepare({ source: looked.source, condition: null });
+              prepared = await prepare({ source: scanSource, condition: null });
             } catch (error) {
               if (error instanceof PrepareError) throw new HttpError(400, `${looked.name} was fetched but could not be scanned: ${error.message}`, error.reason);
               throw error;

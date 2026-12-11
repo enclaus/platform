@@ -2,11 +2,11 @@
 // address instead of pasted source. Robinhood Chain only (chain id 4663). No RPC, no API key: Sourcify
 // is a free public service that indexes the same chain's verified contracts.
 //
-// What a scan can take: one file of the owner's own code, plus any OpenZeppelin Contracts files it
-// imports (Sourcify stores those as separate files; the scan host has OpenZeppelin v5 installed and
-// resolves `@openzeppelin/contracts/...` imports to it). Anything else made of several files is refused
-// with a clear reason rather than scanned wrong. A contract written for OpenZeppelin v4 may then fail
-// to compile, which the scan reports as "could not be scanned".
+// What a scan can take: one own file (plus any OpenZeppelin Contracts files it imports, resolved to the
+// host's OpenZeppelin v5) is scanned as-is; a multi-file verified contract has its whole tree (which
+// Sourcify/Blockscout store complete) flattened into one self-contained source first, then scanned the
+// same way. A tree that cannot be flattened (an import nothing resolves, a size cap) is reported as
+// "could not be scanned" with the reason.
 //
 // Many Robinhood Chain contracts are verified on Blockscout alone. Its public explorer API sits behind a bot
 // challenge (never to be bypassed), so those are read through Blockscout's PRO API with our key, when set:
@@ -32,11 +32,48 @@ export interface AddressSource {
   address: string;
   name: string;
   compiler: string;
-  source: string;
+  /** Set for a single own file (plus OpenZeppelin): the file to scan as-is. */
+  source?: string;
+  /** Set for a multi-file verified contract: the whole verified tree, flattened before scanning. */
+  files?: Record<string, string>;
+  /** The file in `files` that defines the main contract (`name`). */
+  mainPath?: string;
+  /** The verification's import remappings (e.g. @uniswap/v4-core/=...), applied when flattening. */
+  remappings?: string[];
+}
+
+/** The result of deciding how to scan a verified tree: one file as-is, or the whole tree to flatten. */
+export type Scannable = { single: string } | { files: Record<string, string>; mainPath: string; remappings: string[] };
+
+/** The file that defines `contract <name>` (not an import, not only an abstract/interface of that name). */
+function findMainPath(sources: Record<string, { content: string }>, name: string): string {
+  const defines = (content: string, abstractOk: boolean) =>
+    new RegExp(`(^|\\n)\\s*${abstractOk ? "(abstract\\s+)?" : ""}contract\\s+${name.replace(/[^\\w]/g, "")}\\b`).test(content);
+  const paths = Object.keys(sources);
+  return (
+    paths.find((pth) => defines(sources[pth].content, false)) ??
+    paths.find((pth) => defines(sources[pth].content, true)) ??
+    paths.find((pth) => pth.endsWith(`/${name}.sol`) || pth === `${name}.sol`) ??
+    paths.filter((pth) => !isOpenZeppelinPath(pth))[0] ??
+    paths[0]
+  );
+}
+
+/** Decide how to scan a verified tree: one own file (plus OpenZeppelin) as-is, or the whole tree flattened. */
+export function scannable(sources: Record<string, { content: string }>, name: string, remappings: string[] = []): Scannable {
+  try {
+    return { single: pickScannableFile(sources) };
+  } catch (error) {
+    // A tree of several own files, or one that imports more than OpenZeppelin, is flattened and scanned.
+    if (error instanceof AddressLookupError && error.kind === "multi-file") {
+      return { files: Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, v.content])), mainPath: findMainPath(sources, name), remappings };
+    }
+    throw error;
+  }
 }
 
 interface SourcifyContract {
-  compilation: { name: string; language: string; compilerVersion: string };
+  compilation: { name: string; language: string; compilerVersion: string; compilerSettings?: { remappings?: string[] } };
   sources: Record<string, { content: string }>;
 }
 
@@ -72,6 +109,12 @@ export function pickScannableFile(sources: Record<string, { content: string }>):
   return source;
 }
 
+/** The source/files fields of an AddressSource, from scannable(). */
+function scannedFields(sources: Record<string, { content: string }>, name: string, remappings: string[] = []): { source: string } | { files: Record<string, string>; mainPath: string; remappings: string[] } {
+  const s = scannable(sources, name, remappings);
+  return "single" in s ? { source: s.single } : { files: s.files, mainPath: s.mainPath, remappings: s.remappings };
+}
+
 const BLOCKSCOUT = "https://api.blockscout.com";
 
 interface BlockscoutContract {
@@ -81,6 +124,7 @@ interface BlockscoutContract {
   file_path?: string;
   source_code?: string;
   additional_sources?: { file_path?: string; source_code?: string }[];
+  compiler_settings?: { remappings?: string[] };
 }
 
 /** Sourcify first (free, no key). Then, when a key is set (SCAN_BLOCKSCOUT_API_KEY), Blockscout's PRO API:
@@ -116,7 +160,7 @@ async function sourcifySource(address: string, fetchImpl: typeof fetch): Promise
   const body = (await response.json().catch(() => null)) as SourcifyContract | null;
   if (!body?.sources || !body.compilation) throw new AddressLookupError("the verified-source lookup service returned nothing usable", "fetch-failed");
   if (body.compilation.language !== "Solidity") throw new AddressLookupError(`this contract is ${body.compilation.language}, which Kestrel does not scan`, "not-verified");
-  return { address, name: body.compilation.name, compiler: body.compilation.compilerVersion.split("+")[0], source: pickScannableFile(body.sources) };
+  return { address, name: body.compilation.name, compiler: body.compilation.compilerVersion.split("+")[0], ...scannedFields(body.sources, body.compilation.name, body.compilation.compilerSettings?.remappings ?? []) };
 }
 
 /** The contract from Blockscout's PRO API, or null when it is not verified there. */
@@ -136,5 +180,5 @@ async function blockscoutSource(address: string, fetchImpl: typeof fetch, key: s
   for (const extra of body.additional_sources ?? []) {
     if (extra.file_path && typeof extra.source_code === "string") sources[extra.file_path] = { content: extra.source_code };
   }
-  return { address, name: body.name ?? "Contract", compiler: (body.compiler_version ?? "").replace(/^v/, "").split("+")[0], source: pickScannableFile(sources) };
+  return { address, name: body.name ?? "Contract", compiler: (body.compiler_version ?? "").replace(/^v/, "").split("+")[0], ...scannedFields(sources, body.name ?? "Contract", body.compiler_settings?.remappings ?? []) };
 }

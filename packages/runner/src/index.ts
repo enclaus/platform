@@ -8,7 +8,7 @@ import { compile, removeWorkdir } from "./compile.ts";
 import { type RunResult, type TargetSpec, executeRun, executeRunMulti } from "./execute.ts";
 
 export { EXPLOIT_FLOAT } from "./execute.ts";
-export { type Artifact, compile, removeWorkdir } from "./compile.ts";
+export { type Artifact, type FlattenResult, compile, flattenSources, removeWorkdir } from "./compile.ts";
 export type { RunResult } from "./execute.ts";
 
 export type TaskTarget =
