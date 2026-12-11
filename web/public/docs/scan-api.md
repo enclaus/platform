@@ -108,3 +108,25 @@ The server checks the signature (smart-contract wallets through ERC-1271 too), t
 - `GET /v1`: name, price, limits, the relayer address.
 - `GET /.well-known/x402`: the paid endpoint and its payment requirements, machine readable.
 - `GET /v1/free/<wallet>`: whether free scans are on, and how many that wallet has left today.
+- `GET /v1/usage?days=N`: daily counts of scans by address, partner scans, paid scans and exploits found, for the last N days (default 30, at most 90). Numbers only: no address, IP, wallet, code or exploit is recorded. The [Metrics page](/metrics) reads it.
+
+## In your CI (GitHub Action)
+
+Run the same exploit search on the contracts changed in a pull request, on your own CI runner. Add [`enclaus/kestrel-action`](https://github.com/enclaus/kestrel-action):
+
+```yaml
+on:
+  pull_request:
+    paths: ["**/*.sol"]
+permissions:
+  contents: read
+jobs:
+  kestrel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: enclaus/kestrel-action@v0
+```
+
+The check reports, per changed contract, `exploit found`, `none found`, or `could not check`. Your code never leaves your runner; no secrets are used; the exploit is withheld from the log unless you set `show-exploit: true` on a private repo. Advisory by default (set `fail-on-find: true` to block the PR). The scanner is the npm package [`@enclaus/scan`](https://www.npmjs.com/package/@enclaus/scan). The same limits apply: not an audit, and a clean result is not proof the contract is safe.

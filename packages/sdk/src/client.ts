@@ -105,6 +105,42 @@ export interface SteerState {
   }[];
 }
 
+/** A payout on a worker's public record, linked to its on-chain release transaction. */
+export interface WorkerPayout {
+  taskId: string;
+  usdg: string;
+  tx: string;
+  txUrl: string;
+  at: number;
+}
+
+/** One task a worker engaged, with the wallet's best outcome on it (no sealed content). */
+export interface WorkerTask {
+  taskId: string;
+  outcome: "proven" | "submitted" | "failed" | "requested";
+}
+
+/** A worker's public record ("check before you hire"), as GET /api/workers/:address returns it. */
+export interface WorkerRecord {
+  address: string;
+  /** "Kestrel (Enclaus's own agent)" for our own worker, else "Outside worker". */
+  label: string;
+  /** True for a wallet Enclaus runs itself (so it is not mistaken for outside demand). */
+  isOwn: boolean;
+  tasksAttempted: number;
+  exploitsSubmitted: number;
+  exploitsProven: number;
+  paidTasks: number;
+  usdgEarned: string;
+  firstActivity: number | null;
+  lastActivity: number | null;
+  payouts: WorkerPayout[];
+  tasks: WorkerTask[];
+}
+
+/** One row on the public worker board (GET /api/workers): the counts without the per-task lists. */
+export type WorkerBoardRow = Omit<WorkerRecord, "payouts" | "tasks">;
+
 export interface VerifiedArbiter {
   sealingPublicKey: string;
   /** Format v2 (X-Wing, hybrid post-quantum) key, bound in the quote; null for an older arbiter. */
@@ -671,6 +707,31 @@ export class EnclausClient {
     const changed = knownImplementation ? implementation?.toLowerCase() !== knownImplementation.toLowerCase() : null;
     const implementationScan = implementation ? await this.scanAddress(implementation) : null;
     return { proxy, isProxy, implementation, admin, beacon, changed, implementationScan };
+  }
+
+  // ---------------------------------------------------------------- public record ("check before you hire")
+
+  /**
+   * One worker wallet's public record on Enclaus: how many sealed tasks it has attempted, how many
+   * exploits it has proven, what it has been paid (with each release transaction), and when it was
+   * first and last active. Public and read-only (no sign-in). Counts and outcomes only — sealed task
+   * content is never part of it. An unknown wallet comes back with zeroes, not an error. Use it to
+   * check a worker before you hire or trust it.
+   */
+  async workerRecord(address: Address): Promise<WorkerRecord> {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new EnclausError(400, "address must be 0x and 40 hex characters");
+    const response = await this.fetchImpl(`${this.baseUrl}/api/workers/${address}`, { headers: { accept: "application/json" }, cache: "no-store" });
+    const body = (await response.json().catch(() => ({}))) as WorkerRecord & { error?: string };
+    if (!response.ok) throw new EnclausError(response.status, body.error ?? `HTTP ${response.status}`);
+    return body;
+  }
+
+  /** The public worker board: every wallet that has attempted a task or been paid, with its counts. */
+  async workerBoard(): Promise<WorkerBoardRow[]> {
+    const response = await this.fetchImpl(`${this.baseUrl}/api/workers`, { headers: { accept: "application/json" }, cache: "no-store" });
+    const body = (await response.json().catch(() => ({}))) as { workers?: WorkerBoardRow[]; error?: string };
+    if (!response.ok) throw new EnclausError(response.status, body.error ?? `HTTP ${response.status}`);
+    return body.workers ?? [];
   }
 
   private async commitmentOf(id: string): Promise<Hex> {

@@ -345,7 +345,7 @@ describe("compile before the payment offer", () => {
   let close: () => Promise<void>;
 
   beforeAll(async () => {
-    const { PrepareError } = await import("../src/prepare.ts");
+    const { PrepareError } = await import("@enclaus/kestrel");
     const server = createScanService({
       price,
       publicUrl: "https://kestrel.example",
@@ -404,7 +404,7 @@ describe("compile before the payment offer", () => {
 describe("logs on a contract that does not compile", () => {
   // The compiler's message quotes the caller's source; the log keeps a reason code only.
   it("logs the reason code, never the compiler message, before the offer and before payment", async () => {
-    const { PrepareError } = await import("../src/prepare.ts");
+    const { PrepareError } = await import("@enclaus/kestrel");
     const secret = "drainTreasurySecretPath";
     const lines: string[] = [];
     const server = createScanService({

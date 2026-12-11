@@ -3,7 +3,7 @@
 // Real compiles and real Kestrel searches on local chains (needs forge + anvil), searched the way the service does it.
 import { describe, expect, it } from "vitest";
 import { paymentCouldExplain, searchExploit } from "@enclaus/kestrel";
-import { prepareScan } from "../src/prepare.ts";
+import { prepareScan } from "@enclaus/kestrel";
 
 async function scan(source: string) {
   const prepared = await prepareScan({ source });

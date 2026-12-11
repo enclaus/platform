@@ -87,7 +87,7 @@ describe("free scans in the service", () => {
 
   beforeAll(async () => {
     const { createScanService } = await import("../src/service.ts");
-    const { PrepareError } = await import("../src/prepare.ts");
+    const { PrepareError } = await import("@enclaus/kestrel");
     const { USDG, USDG_DOMAIN } = await import("../src/x402.ts");
     const server = createScanService({
       price: { amount: 100_000n, payTo: "0x00000000000000000000000000000000000000aa", asset: USDG, domain: USDG_DOMAIN, maxTimeoutSeconds: 120 },

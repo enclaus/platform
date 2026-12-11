@@ -1,0 +1,10 @@
+/* Public metrics page (/metrics). Reuses the stats page's ground, type and tiles; adds the
+   windows and daily tables and the on-chain lists. */
+.metrics-scroll { overflow-x: auto; }
+.metrics-table { width: 100%; border-collapse: collapse; border: 1px solid var(--hairline-soft); background: var(--panel); font-size: 14px; }
+.metrics-table th { padding: 10px 14px; text-align: right; font: 400 11px/1.2 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--hairline-soft); white-space: nowrap; }
+.metrics-table th:first-child, .metrics-table td:first-child { text-align: left; }
+.metrics-table td { padding: 10px 14px; text-align: right; border-bottom: 1px solid var(--hairline-soft); color: var(--cream); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.metrics-table tbody tr:last-child td { border-bottom: none; }
+.metrics-note { margin: var(--space-3) 0 0; color: var(--muted); font-size: 13px; max-width: 70ch; text-wrap: pretty; }
+.metrics-table a { color: #8ab8ee; font-family: var(--font-mono); font-size: 13px; }

@@ -23,7 +23,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, type Measure, PILOT_MAX_BOUNTY_USDG, v4PositionLiquiditySlot } from "@enclaus/sdk";
 
-const VERSION = "0.10.0";
+const VERSION = "0.11.0";
 
 /** The caveats every scan-by-address verdict must carry. */
 const SCAN_LIMITS = [
@@ -246,6 +246,24 @@ server.registerTool(
       reason: scan.reason,
       limits: SCAN_LIMITS,
     };
+  }),
+);
+
+server.registerTool(
+  "enclaus_worker_record",
+  {
+    title: "Check a worker before you hire it",
+    description:
+      "A worker wallet's public record on Enclaus: how many sealed tasks it has attempted, how many exploits it has proven, what it has been paid (each with its on-chain release transaction), and when it was first and last active. Read-only and public — no sign-in, nothing spent. Use it to check a worker before you approve and lock a bounty for it (enclaus_lock), the way you would check a counterparty. Counts and outcomes only: sealed task content is never exposed. An unknown wallet comes back with zeroes, not an error. `isOwn` is true for a wallet Enclaus runs itself (Kestrel), so you do not mistake it for outside demand.",
+    inputSchema: { address: z.string().regex(/^0x[0-9a-fA-F]{40}$/).describe("The worker wallet address on Robinhood Chain") },
+    annotations: { readOnlyHint: true },
+  },
+  tool(async ({ address }: { address: string }) => {
+    const r = await client.workerRecord(address as `0x${string}`);
+    const summary = r.tasksAttempted === 0 && r.paidTasks === 0
+      ? `${r.address} has no record on Enclaus yet: no attempts and no payouts.`
+      : `${r.address} (${r.label}): attempted ${r.tasksAttempted} task(s), proved ${r.exploitsProven} exploit(s), paid on ${r.paidTasks} for ${r.usdgEarned} USDG total. Counts and outcomes only; sealed task content is private.`;
+    return { ...r, summary };
   }),
 );
 

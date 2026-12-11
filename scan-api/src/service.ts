@@ -3,6 +3,7 @@
 //   GET  /v1                 what this is, the price, the limits (free)
 //   GET  /.well-known/x402   machine-readable description of the paid endpoint (free)
 //   GET  /v1/free/<wallet>   free scans that wallet has left today (free)
+//   GET  /v1/usage[?days=N]  daily counts of scans by address, partner and paid scans (numbers only, free)
 //   POST /v1/scan            { source, scenarioEth?, condition? } -> Kestrel's search result (paid, x402;
 //                            or free for a token holder with a holder pass, a few a day: see freeScans)
 //                            Forgiving: no Scenario is fine (one is written), no or bad condition is fine
@@ -23,10 +24,10 @@ import { type Condition, validateCondition } from "@enclaus/core";
 import type { SearchInput, SearchResult } from "@enclaus/kestrel";
 import { type AddressSource, AddressLookupError, lookupAddressSource } from "./address-lookup.ts";
 import { flattenSources, removeWorkdir } from "@enclaus/runner";
-import { PrepareError, type Prepared, prepareScan } from "./prepare.ts";
+import { PrepareError, type Prepared, prepareScan } from "@enclaus/kestrel";
 import type { FreeQuota } from "./free-quota.ts";
 import { HolderPassError, parseHolderPass, utcDay, verifyHolderPass } from "./holder-pass.ts";
-import type { UsageEvent, UsageStats } from "./usage-stats.ts";
+import { USAGE_EVENTS, type UsageEvent, type UsageStats } from "./usage-stats.ts";
 import { type Payment, PaymentError, type PriceConfig, type SettleResult, encodeHeader, parsePaymentHeader, paymentRequired, requirements, verifyOffChain } from "./x402.ts";
 
 export const VERSION = "0.1.0";
@@ -210,6 +211,7 @@ export function createScanService(options: ServiceOptions): Server {
     addressScans: options.addressScans
       ? { endpoint: `${options.publicUrl.replace(/\/$/, "")}/v1/scan-address/<address>`, perIpPerDay: options.addressScans.perIp.perDay, totalPerDay: options.addressScans.total.perDay, note: "GET, no wallet, free. For a contract verified on Sourcify or Blockscout; a multi-file contract is flattened and scanned." }
       : null,
+    usage: options.usage ? `${options.publicUrl.replace(/\/$/, "")}/v1/usage` : null,
     docs: "https://enclaus.dev/docs/scan-api",
     relayer: options.relayer,
   });
@@ -321,6 +323,32 @@ export function createScanService(options: ServiceOptions): Server {
       const path = (req.url ?? "/").split("?")[0];
       if (req.method === "GET" && (path === "/v1" || path === "/")) return send(res, 200, info());
       if (req.method === "GET" && path === "/health") return send(res, 200, { ok: true, waiting });
+      // Daily usage counts (numbers only; no address, IP, wallet, source or exploit). Public: these are
+      // the same figures the CLI prints, for the public metrics page. ?days=N (default 30, max 90).
+      if (req.method === "GET" && path === "/v1/usage") {
+        if (!options.usage) return send(res, 200, { on: false });
+        const requested = Number(new URL(req.url ?? "/", "http://x").searchParams.get("days"));
+        const days = Math.min(90, Math.max(1, Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : 30));
+        const rows = options.usage.recent(days);
+        const byDay = new Map<string, Record<string, number>>();
+        const totals: Record<string, number> = Object.fromEntries(USAGE_EVENTS.map((event) => [event, 0]));
+        for (const row of rows) {
+          const counts = byDay.get(row.day) ?? Object.fromEntries(USAGE_EVENTS.map((event) => [event, 0]));
+          counts[row.event] = row.n;
+          byDay.set(row.day, counts);
+          if (row.event in totals) totals[row.event] += row.n;
+        }
+        return send(res, 200, {
+          on: true,
+          v: 1,
+          asOf: Math.floor(Date.now() / 1000),
+          windowDays: days,
+          note: "Daily counts only. No address, IP, wallet, source or exploit is recorded here. An address-scan is a free scan by address; a partner-scan is one made with a partner key; a paid-scan is an x402 scan; -empty means the contract could not be set up so nothing was tried.",
+          events: [...USAGE_EVENTS],
+          days: [...byDay.entries()].map(([day, counts]) => ({ day, counts })).sort((a, b) => (a.day < b.day ? 1 : -1)),
+          totals,
+        });
+      }
       if (req.method === "GET" && path === "/.well-known/x402") {
         return send(res, 200, { x402Version: 2, resources: [{ method: "POST", url: scanUrl, description, accepts: [req402] }] });
       }

@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { searchExploit } from "@enclaus/kestrel";
-import { helperFor, likelyConditions, pickTarget, prepareScan, scenarioFor, solidityDialect } from "../src/prepare.ts";
+import { helperFor, likelyConditions, pickTarget, prepareScan, scenarioFor, solidityDialect } from "@enclaus/kestrel";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 /** A fixture's contracts without its Scenario, as a judge would write them. */

@@ -65,4 +65,59 @@ describe("usage stats", () => {
     expect(bytes).not.toContain("contract coin");
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it("serves the daily counts (numbers only) at GET /v1/usage", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "enclaus-usage-"));
+    const file = path.join(dir, "usage.sqlite");
+    const usage = openUsageStats(file);
+    const today = new Date().toISOString().slice(0, 10);
+    usage.count("address-scan", today);
+    usage.count("address-scan", today);
+    usage.count("partner-scan", today);
+    usage.count("paid-scan", today);
+    usage.count("found", today);
+    const service = createScanService({
+      price: PRICE,
+      publicUrl: "https://kestrel.example",
+      relayer: "0x00000000000000000000000000000000000000cc",
+      usage,
+      log: () => {},
+      settle: async () => { throw new Error("not paid"); },
+      search: async (): Promise<SearchResult> => ({ found: false, exploitSource: null, tried: 0, durationMs: 0, surface: [] }),
+    });
+    await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+    const port = (service.address() as { port: number }).port;
+    const response = await fetch(`http://127.0.0.1:${port}/v1/usage?days=7`);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { on: boolean; v: number; windowDays: number; totals: Record<string, number>; days: { day: string; counts: Record<string, number> }[] };
+    await new Promise<void>((resolve) => service.close(() => resolve()));
+    expect(body.on).toBe(true);
+    expect(body.v).toBe(1);
+    expect(body.windowDays).toBe(7);
+    expect(body.totals["address-scan"]).toBe(2);
+    expect(body.totals["partner-scan"]).toBe(1);
+    expect(body.totals["paid-scan"]).toBe(1);
+    expect(body.totals.found).toBe(1);
+    const row = body.days.find((d) => d.day === today);
+    expect(row?.counts["address-scan"]).toBe(2);
+    usage.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("answers { on: false } at GET /v1/usage when usage is not configured", async () => {
+    const service = createScanService({
+      price: PRICE,
+      publicUrl: "https://kestrel.example",
+      relayer: "0x00000000000000000000000000000000000000cc",
+      log: () => {},
+      settle: async () => { throw new Error("not paid"); },
+      search: async (): Promise<SearchResult> => ({ found: false, exploitSource: null, tried: 0, durationMs: 0, surface: [] }),
+    });
+    await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+    const port = (service.address() as { port: number }).port;
+    const response = await fetch(`http://127.0.0.1:${port}/v1/usage`);
+    const body = (await response.json()) as { on: boolean };
+    await new Promise<void>((resolve) => service.close(() => resolve()));
+    expect(body.on).toBe(false);
+  });
 });

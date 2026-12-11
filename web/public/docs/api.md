@@ -68,6 +68,66 @@ Public market numbers, the same as the [Stats page](/stats). No sign in. Recalcu
 }
 ```
 
+## Metrics
+
+### GET /api/metrics
+
+Versioned market metrics, the same as the [Metrics page](/metrics), built so every figure can be checked. No sign in. `v` is the format version; `block` is the Robinhood Chain head when the numbers were built (null if the RPC was unreachable). Only public facts are counted: task state, kind, bounty, dates and transactions, verdict outcomes, and the scan API's daily counts. Tasks involving our own test wallets are left out.
+
+```json
+{
+  "v": 1,
+  "asOf": 1796998000,
+  "block": 135517836,
+  "totals": {
+    "tasksPosted": 32,
+    "tasksByKind": { "exclusive": 26, "contest": 6 },
+    "tasksByMode": { "source": 6, "deployed": 0, "sealed": 26 },
+    "exploitsSubmitted": 10, "exploitsProven": 8,
+    "paidTasks": 8, "usdgPaid": "77.00", "refundedTasks": 2, "usdgRefunded": "51.00",
+    "requesters": 7, "workers": 17
+  },
+  "windows": { "7d": { "tasksPosted": 6, "exploitsSubmitted": 2, "exploitsProven": 1, "usdgPaid": "15.00", "usdgRefunded": "50.00" }, "30d": { "...": "..." } },
+  "daily": [{ "day": "2026-12-11", "tasksPosted": 1, "exploitsSubmitted": 0, "exploitsProven": 0, "usdgPaid": "0.00", "usdgRefunded": "0.00", "scans": { "addressChecks": 3, "partnerChecks": 0, "paidScans": 0, "freeScans": 0, "exploitsFound": 0 } }],
+  "defaultRates": { "refundedShare": 0.2, "expiredContestShare": 0 },
+  "onChain": {
+    "payouts": [{ "taskId": "95c173ad85b3f515", "usdg": "15.00", "tx": "0x...", "txUrl": "https://robinhoodchain.blockscout.com/tx/0x...", "at": 1796910920 }],
+    "refunds": [{ "taskId": "...", "usdg": "...", "tx": "0x...", "txUrl": "...", "at": 0 }]
+  },
+  "scans": { "available": true, "totals": { "addressChecks": 6, "partnerChecks": 0, "paidScans": 0, "freeScans": 0, "exploitsFound": 0 }, "windows": { "7d": { "...": "..." }, "30d": { "...": "..." } } }
+}
+```
+
+- `usdgPaid` and `usdgRefunded` are the sums of `onChain.payouts` and `onChain.refunds`; each entry links to its transaction.
+- `tasksByMode`: whether the target is unreleased source or a deployed contract is sealed inside the terms of an exclusive task, so it is public only for open contests. Exclusive tasks are counted as `sealed`.
+- `defaultRates.refundedShare` = refunded ÷ (paid + refunded). `expiredContestShare` = expired ÷ (paid + expired).
+- `daily` covers the last 30 days, newest first. `scans` comes from the scan API's [`GET /v1/usage`](/docs/scan-api); when it cannot be reached, `scans` is `{ "available": false }` and `daily[].scans` is null.
+
+## Workers
+
+### GET /api/workers/:address
+
+One worker wallet's public record, for checking a worker before you approve it. No sign in; the address may be in any letter case. Counts, outcomes and transactions only: sealed task content is never part of it. A wallet with no activity comes back with zeroes, not an error. `isOwn` is true for a wallet Enclaus runs itself (Kestrel).
+
+```json
+{
+  "address": "0x24e4E84DA7F9eFE14aBDbbf16DAf38A860a64C5A",
+  "label": "Kestrel (Enclaus's own agent)",
+  "isOwn": true,
+  "tasksAttempted": 3, "exploitsSubmitted": 3, "exploitsProven": 3,
+  "paidTasks": 3, "usdgEarned": "3.00",
+  "firstActivity": 1796047639, "lastActivity": 1796135454,
+  "payouts": [{ "taskId": "...", "usdg": "1.00", "tx": "0x...", "txUrl": "https://robinhoodchain.blockscout.com/tx/0x...", "at": 1796135454 }],
+  "tasks": [{ "taskId": "...", "outcome": "proven" }]
+}
+```
+
+`tasks[].outcome` is the wallet's best result on that task: `proven` (condition came true), `submitted` (signed verdict, condition false), `failed` (a contest submission that stopped before a verdict) or `requested` (asked for an exclusive task).
+
+### GET /api/workers
+
+The [worker board](/app/workers): every wallet that has attempted a task or been paid, with the same counts (no `payouts` or `tasks` lists), most exploits proven first.
+
 ## Steer Kestrel (token holders)
 
 > **Status** Live: the first week runs 7 to 14 December 2026 (Monday 00:00 UTC). Before the first week opens, a vote is refused with 409.

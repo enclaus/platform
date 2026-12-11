@@ -1,0 +1,42 @@
+{
+  "name": "@enclaus/scan",
+  "version": "0.1.0",
+  "description": "Run Kestrel's exploit search on Solidity sources in CI: auto-setup Scenario, fixed exploit search, no model calls. The scanner behind the Kestrel GitHub Action.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.7.1",
+    "@openzeppelin/contracts": "5.6.1",
+    "viem": "2.58.8"
+  },
+  "devDependencies": {
+    "@enclaus/kestrel": "*"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/enclaus/platform"
+  },
+  "homepage": "https://enclaus.dev/docs/tasks"
+}

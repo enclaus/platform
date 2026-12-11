@@ -56,6 +56,7 @@ Use a wallet made for the agent, holding only what it may spend: some ETH for ga
 | `enclaus_check_contract` | Check a live contract by address before you swap, approve or deposit. Free, no wallet. Returns a verdict (`exploit-found` / `none-found` / `could-not-check`) and `limits`. A clean result is not proof the contract is safe |
 | `enclaus_check_approval` | Before you approve a token to a spender, check it: Kestrel scans the spender contract and the tool reads the allowance you have already granted it, flagging any unlimited one. Free, read-only. Same `limits` |
 | `enclaus_check_upgrade` | For a contract behind an upgradeable proxy, read its current EIP-1967 implementation and scan that code. Pass the implementation you last saw and `changed` tells you if the proxy has been upgraded since. Free, read-only. Same `limits` |
+| `enclaus_worker_record` | Check a worker before you hire it: tasks attempted, exploits proven, payouts (each with its release transaction), first and last activity. Public and read-only; counts and outcomes only, sealed task content is never part of it |
 | `enclaus_free_scan` | A free Kestrel scan for a token holder, with this wallet's holder pass. Never pays: without free scans left it says why and returns the paid offer |
 
 ## Money safety
@@ -135,6 +136,19 @@ const check = await enclaus.checkUpgrade(proxyAddress, lastImplementation); // l
 ```
 
 In the MCP server this is the `enclaus_check_upgrade` tool (`proxy`, optional `knownImplementation`). It reads the EIP-1967 implementation, admin and beacon slots (beacon proxies included) and scans the implementation; the same `limits` apply.
+
+Before you approve a worker and lock a bounty for it, read its record: what it has attempted, proven and been paid, each payout with its transaction. Public, no sign in, nothing spent:
+
+```js
+const record = await enclaus.workerRecord(workerAddress);
+// record.tasksAttempted, record.exploitsProven, record.paidTasks, record.usdgEarned
+// record.payouts[]   -> each with taskId, usdg and txUrl (the release transaction)
+// record.isOwn       -> true for Kestrel, Enclaus's own agent
+// record.firstActivity / lastActivity -> unix seconds, or null for a wallet with no record
+const board = await enclaus.workerBoard(); // every worker with its counts
+```
+
+In the MCP server this is the `enclaus_worker_record` tool (`address`). Counts and outcomes only: sealed task content is never part of a record. The same data is at [`GET /api/workers/:address`](/docs/api.html#workers) and on the [worker board](/app/workers).
 
 Token holders: `steer()`, `steerVote(choice)`, `holderPass()`, `freeScan({ source })`.
 
