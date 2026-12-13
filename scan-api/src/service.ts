@@ -343,7 +343,7 @@ export function createScanService(options: ServiceOptions): Server {
           v: 1,
           asOf: Math.floor(Date.now() / 1000),
           windowDays: days,
-          note: "Daily counts only. No address, IP, wallet, source or exploit is recorded here. An address-scan is a free scan by address; a partner-scan is one made with a partner key; a paid-scan is an x402 scan; -empty means the contract could not be set up so nothing was tried.",
+          note: "Daily counts only. No address, IP, wallet, source or exploit is recorded here. An address-scan is a free scan by address; a partner-scan is one made with a partner key; a paid-scan is an x402 scan; -empty means the contract could not be set up so nothing was tried. aeon-pack-scan counts, on top of those, the scans by address sent by the Enclaus pack for Aeon.",
           events: [...USAGE_EVENTS],
           days: [...byDay.entries()].map(([day, counts]) => ({ day, counts })).sort((a, b) => (a.day < b.day ? 1 : -1)),
           totals,
@@ -364,6 +364,8 @@ export function createScanService(options: ServiceOptions): Server {
         if (!addressScans) return send(res, 404, { error: "scanning by address is not on" });
         const address = addressMatch[1];
         const ip = callerIp(req);
+        // The Enclaus pack for Aeon tags its requests, so its scans can be counted (a number only).
+        const fromAeonPack = /^aeon-pack\/[0-9][0-9A-Za-z.-]{0,20}$/.test(header1(req, "x-enclaus-client")?.trim() ?? "");
         const day = utcDay(now());
         // A partner key, when sent, must be right: a wrong one is refused rather than quietly treated as public.
         const partnerKey = header1(req, "x-partner-key")?.trim();
@@ -393,12 +395,15 @@ export function createScanService(options: ServiceOptions): Server {
           addressScans.perIp.release(ip, day);
           addressScans.total.release("all", day);
         };
-        if (waiting >= maxWaiting) return send(res, 503, { error: "busy: try again in a minute" });
+        // Every refusal carries this when a valid partner key was sent, so a could-not-check never looks
+        // like a public per-IP fallback. A refusal consumes no quota, so leftToday is unchanged.
+        const partnerInfo = () => (partner ? { partner: { name: partner.name, leftToday: partner.quota.left(partner.name, day), perDay: partner.quota.perDay } } : {});
+        if (waiting >= maxWaiting) return send(res, 503, { error: "busy: try again in a minute", ...partnerInfo() });
         let looked: AddressSource;
         try {
           looked = await (addressScans.lookup ?? lookupAddressSource)(address);
         } catch (error) {
-          if (error instanceof AddressLookupError) return send(res, error.kind === "fetch-failed" ? 503 : 422, { error: error.message, kind: error.kind });
+          if (error instanceof AddressLookupError) return send(res, error.kind === "fetch-failed" ? 503 : 422, { error: error.message, kind: error.kind, ...partnerInfo() });
           throw error;
         }
         waiting++;
@@ -431,6 +436,7 @@ export function createScanService(options: ServiceOptions): Server {
             if (!takeOne()) return null;
             let result = await scan(prepared);
             count(`${partner ? "partner" : "address"}-scan${result.tried === 0 ? "-empty" : ""}` as UsageEvent);
+            if (fromAeonPack) count("aeon-pack-scan");
             if (result.found) count("found");
             log(`address scan found=${result.found} tried=${result.tried} address=${address} name=${looked.name}${partner ? ` partner=${partner.name}` : ""} waitedMs=${started - received} scanMs=${Date.now() - started}`);
             if (result.tried === 0) {
@@ -446,9 +452,16 @@ export function createScanService(options: ServiceOptions): Server {
             }
             return result;
           });
-          if (!outcome) return send(res, 429, { error: `the ${partner ? "partner quota" : "free daily budget"} for scans by address is used up, reset at 00:00 UTC` });
-          const quotaLeft = partner ? { partner: { name: partner.name, leftToday: partner.quota.left(partner.name, day), perDay: partner.quota.perDay } } : {};
-          return send(res, 200, { ...outcome, payment: null, address, contractName: looked.name, compiler: looked.compiler, ...quotaLeft });
+          if (!outcome) return send(res, 429, { error: `the ${partner ? "partner quota" : "free daily budget"} for scans by address is used up, reset at 00:00 UTC`, ...partnerInfo() });
+          return send(res, 200, { ...outcome, payment: null, address, contractName: looked.name, compiler: looked.compiler, ...partnerInfo() });
+        } catch (error) {
+          // A could-not-check from flatten or setup (e.g. a Yul contract): send it here, with the partner
+          // field and the kind, rather than letting it fall through to the generic handler that drops both.
+          if (error instanceof HttpError) {
+            if (error.status !== 400 || !error.message.includes("nothing was charged")) log(`address refusal ${error.status}${error.logReason ? ` kind=${error.logReason}` : ""} address=${address}${partner ? ` partner=${partner.name}` : ""}`);
+            return send(res, error.status, { error: error.message, ...(error.logReason ? { kind: error.logReason } : {}), ...partnerInfo() });
+          }
+          throw error;
         } finally {
           waiting--;
         }

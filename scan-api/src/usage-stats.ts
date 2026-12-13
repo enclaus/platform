@@ -14,6 +14,9 @@ export const USAGE_EVENTS = [
   "found",
   "offer",
   "refused",
+  // Counted on top of address-scan / partner-scan (not instead), for scans sent by the Enclaus pack
+  // for Aeon (header X-Enclaus-Client: aeon-pack/<version>). A daily number only, like the rest.
+  "aeon-pack-scan",
 ] as const;
 export type UsageEvent = (typeof USAGE_EVENTS)[number];
 

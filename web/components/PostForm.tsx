@@ -9,6 +9,7 @@ import { type ArbiterAttestationDoc, type Condition, type Measure, type TaskTerm
 import { callApi } from "@/lib/client/api";
 import { sealingPlan, unlockKey } from "@/lib/client/keys";
 import { errorText, readOnRobinhood } from "@/lib/client/wallet";
+import { type ImportedDraft, parseTaskDraft } from "@/lib/task-draft-import";
 import { type PrefillFrom, takePrefill, withScenarioStarter } from "@/lib/task-prefill";
 import { usdg } from "@/lib/task-view";
 import { BrowserCheckLine, useBrowserVerify } from "./BrowserVerify";
@@ -77,6 +78,50 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
   const [error, setError] = useState<string | null>(null);
   // Set when the contract came from the pre-check or the chat (lib/task-prefill.ts): it never left this tab.
   const [handoff, setHandoff] = useState<PrefillFrom | null>(null);
+  // Import a draft (lib/task-draft-import.ts): pasted or read from a local file, parsed here, never sent.
+  const [importOpen, setImportOpen] = useState(false);
+  const [draftText, setDraftText] = useState("");
+  const [importNote, setImportNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  function applyDraft(draft: ImportedDraft) {
+    setTargetKind("fork");
+    setForkAddress(draft.address);
+    if (draft.template) setTemplate(draft.template);
+    if (draft.getter) setGetter(draft.getter);
+    if (draft.lhs) setLhs(draft.lhs);
+    if (draft.op) setOp(draft.op);
+    if (draft.rhs) setRhs(draft.rhs);
+    if (draft.measure) {
+      setMeasureKind(draft.measure.kind);
+      if (draft.measure.kind === "erc20") setMeasureToken(draft.measure.token);
+      if (draft.measure.kind === "view") {
+        setViewAddress(draft.measure.address);
+        setViewSignature(draft.measure.signature);
+        setViewArgs(draft.measure.args.join(", "));
+      }
+    }
+    if (draft.minDrop) setMinDrop(draft.minDrop);
+    if (draft.bounty) setBounty(draft.bounty);
+    if (draft.maxAttempts) setMaxAttempts(draft.maxAttempts);
+    if (draft.deadlineHours) setDeadlineHours(draft.deadlineHours);
+    if (draft.summary) setSummary(draft.summary);
+  }
+
+  function importDraft(raw: string) {
+    const result = parseTaskDraft(raw);
+    if (!result.ok) return setImportNote({ ok: false, text: result.error });
+    applyDraft(result.draft);
+    setDraftText("");
+    setImportOpen(false);
+    const left = result.skipped.length ? ` Not filled, check by hand: ${result.skipped.join(", ")}.` : "";
+    setImportNote({ ok: true, text: `Draft imported into the form below. It stayed in this browser.${left} Review everything before you seal.` });
+  }
+
+  async function importFile(file: File | undefined) {
+    if (!file) return;
+    if (file.size > 20_000) return setImportNote({ ok: false, text: "That file is too big to be a task draft." });
+    importDraft(await file.text());
+  }
 
   useEffect(() => {
     callApi<Arbiter>("/api/arbiter").then(setArbiter, (caught) => setArbiterError(errorText(caught)));
@@ -187,6 +232,37 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
   return (
     <div className="layout">
       <form id="post-form" onSubmit={submit}>
+        <section className="block">
+          <div className="block__head"><h2>Import a draft</h2><span>Optional</span></div>
+          <div className="fields">
+            <p className="hint field--wide">
+              Have a task draft from an agent (for example the Enclaus pack for Aeon)? Paste its JSON block or pick the saved file, and the form below is filled in.
+              The draft is read only in this browser: it is never put in a link or sent until you seal and post.
+            </p>
+            {importOpen ? (
+              <>
+                <div className="field field--wide">
+                  <label htmlFor="draft-text">Task draft (JSON)</label>
+                  <textarea id="draft-text" className="code" value={draftText} onChange={(e) => setDraftText(e.target.value)} rows={8} spellCheck={false}
+                    placeholder={'{\n  "deployedContract": { "address": "0x…" },\n  "condition": { "template": "role-taken", "getter": "owner()" },\n  …\n}'} />
+                </div>
+                <div className="field">
+                  <label htmlFor="draft-file">Or a saved file</label>
+                  <input id="draft-file" type="file" accept=".json,.md,.txt,application/json,text/plain,text/markdown" onChange={(e) => void importFile(e.target.files?.[0])} />
+                </div>
+                <div className="field field--wide">
+                  <button className="button button--blue chamfer" type="button" onClick={() => importDraft(draftText)} disabled={!draftText.trim()}>Fill the form</button>
+                </div>
+              </>
+            ) : (
+              <div className="field field--wide">
+                <button className="button button--outline chamfer" type="button" onClick={() => { setImportOpen(true); setImportNote(null); }}>Import a draft</button>
+              </div>
+            )}
+            {importNote ? <p className="hint field--wide" role="status">{importNote.text}</p> : null}
+          </div>
+        </section>
+
         <section className="block">
           <div className="block__head"><h2>Task type</h2><span>One type live</span></div>
           <div className="types">

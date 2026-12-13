@@ -1,7 +1,8 @@
 # Security
 
-Enclaus is in a closed pilot. The arbiter is SIMULATED (not yet in an enclave), the escrow (Bull) is
-not audited, and tasks are capped at 50 USDG.
+Enclaus is in a closed pilot. The arbiter runs in an Intel TDX enclave (since 2026-12-01): its keys belong to the enclave
+app, not to any one build, and trust rests on Intel TDX and our enclave host's key service and OS image.
+The scan service is not in an enclave. The escrow (Bull) is not audited, and tasks are capped at 50 USDG.
 
 ## Reporting a vulnerability
 

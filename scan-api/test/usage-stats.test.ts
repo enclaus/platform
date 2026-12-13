@@ -66,6 +66,38 @@ describe("usage stats", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("counts scans tagged by the Aeon pack on top of the usual event, and ignores odd tags", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "enclaus-usage-"));
+    const usage = openUsageStats(path.join(dir, "usage.sqlite"));
+    const perIp = openFreeQuota(path.join(dir, "ip.sqlite"), 10);
+    const total = openFreeQuota(path.join(dir, "total.sqlite"), 30);
+    const service = createScanService({
+      price: PRICE,
+      publicUrl: "https://kestrel.example",
+      relayer: "0x00000000000000000000000000000000000000cc",
+      now: () => 1_800_000_000n,
+      usage,
+      log: () => {},
+      addressScans: { perIp, total, lookup: async () => ({ source: SOURCE, name: "Coin", compiler: "0.8.24" }) },
+      prepare: async (request) => ({ source: request.source, scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "eth" } }], notes: [] }),
+      settle: async () => { throw new Error("not paid"); },
+      search: async (): Promise<SearchResult> => ({ found: false, tried: 2, durationMs: 10, surface: [] }),
+    });
+    await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+    const port = (service.address() as { port: number }).port;
+    const scan = (client?: string) => fetch(`http://127.0.0.1:${port}/v1/scan-address/${ADDRESS}`, { headers: client ? { "x-enclaus-client": client } : {} });
+    expect((await scan("aeon-pack/0.2.0")).status).toBe(200);
+    expect((await scan("aeon-pack/0.2.0")).status).toBe(200);
+    expect((await scan()).status).toBe(200);
+    expect((await scan("aeon-pack")).status).toBe(200);
+    expect((await scan("someone-else/1.0")).status).toBe(200);
+    await new Promise<void>((resolve) => service.close(() => resolve()));
+    const counts = Object.fromEntries(usage.recent(10_000).map((row) => [row.event, row.n]));
+    expect(counts).toEqual({ "address-scan": 5, "aeon-pack-scan": 2 });
+    usage.close(); perIp.close(); total.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it("serves the daily counts (numbers only) at GET /v1/usage", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "enclaus-usage-"));
     const file = path.join(dir, "usage.sqlite");

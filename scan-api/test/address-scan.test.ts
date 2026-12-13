@@ -98,9 +98,11 @@ describe("scan by address", () => {
     const { service, cleanup } = makeServer({ lookup: async () => ({ files: { "A.sol": bad }, mainPath: "A.sol", name: "A", compiler: "0.8.24" }) });
     const { url, close } = await listen(service);
     try {
-      const response = await fetch(`${url}/v1/scan-address/${ADDRESS}`);
+      const response = await fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "x-partner-key": PARTNER_KEY } });
       expect(response.status).toBe(422);
-      expect((await response.json()).error).toMatch(/could not be flattened/);
+      const body = await response.json();
+      expect(body.error).toMatch(/could not be flattened/);
+      expect(body.partner).toEqual({ name: "kept", leftToday: 2, perDay: 2 }); // refusal via the HttpError path still names the partner
     } finally {
       await close();
       cleanup();
@@ -161,6 +163,23 @@ describe("scan by address", () => {
       expect(over.status).toBe(429);
       expect((await over.json()).error).toContain("partner quota");
       expect((await get({ "x-partner-key": "wrong" })).status).toBe(401);
+    } finally {
+      await close();
+      cleanup();
+    }
+  });
+
+  it("a could-not-check refusal carries the partner field and spends no partner quota", async () => {
+    const { service, cleanup } = makeServer({ lookup: async () => { throw new AddressLookupError("no verified source for this address", "not-verified"); }, partnerPerDay: 2 });
+    const { url, close } = await listen(service);
+    try {
+      const get = () => fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "cf-connecting-ip": "9.9.9.40", "x-partner-key": PARTNER_KEY } });
+      const first = await get();
+      expect(first.status).toBe(422);
+      const body = await first.json();
+      expect(body.kind).toBe("not-verified");
+      expect(body.partner).toEqual({ name: "kept", leftToday: 2, perDay: 2 }); // key honoured, quota untouched
+      expect((await (await get()).json()).partner.leftToday).toBe(2); // a second refusal still shows the full quota
     } finally {
       await close();
       cleanup();
