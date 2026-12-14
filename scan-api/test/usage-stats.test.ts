@@ -66,7 +66,7 @@ describe("usage stats", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("counts scans tagged by the Aeon pack on top of the usual event, and ignores odd tags", async () => {
+  it("counts scans tagged by a known integration (Aeon pack, Mortise) on top of the usual event, and ignores odd tags", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "enclaus-usage-"));
     const usage = openUsageStats(path.join(dir, "usage.sqlite"));
     const perIp = openFreeQuota(path.join(dir, "ip.sqlite"), 10);
@@ -91,9 +91,10 @@ describe("usage stats", () => {
     expect((await scan()).status).toBe(200);
     expect((await scan("aeon-pack")).status).toBe(200);
     expect((await scan("someone-else/1.0")).status).toBe(200);
+    expect((await scan("mortise/0.7.2")).status).toBe(200);
     await new Promise<void>((resolve) => service.close(() => resolve()));
     const counts = Object.fromEntries(usage.recent(10_000).map((row) => [row.event, row.n]));
-    expect(counts).toEqual({ "address-scan": 5, "aeon-pack-scan": 2 });
+    expect(counts).toEqual({ "address-scan": 6, "aeon-pack-scan": 2, "mortise-scan": 1 });
     usage.close(); perIp.close(); total.close();
     rmSync(dir, { recursive: true, force: true });
   });

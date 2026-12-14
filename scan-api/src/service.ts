@@ -343,7 +343,7 @@ export function createScanService(options: ServiceOptions): Server {
           v: 1,
           asOf: Math.floor(Date.now() / 1000),
           windowDays: days,
-          note: "Daily counts only. No address, IP, wallet, source or exploit is recorded here. An address-scan is a free scan by address; a partner-scan is one made with a partner key; a paid-scan is an x402 scan; -empty means the contract could not be set up so nothing was tried. aeon-pack-scan counts, on top of those, the scans by address sent by the Enclaus pack for Aeon.",
+          note: "Daily counts only. No address, IP, wallet, source or exploit is recorded here. An address-scan is a free scan by address; a partner-scan is one made with a partner key; a paid-scan is an x402 scan; -empty means the contract could not be set up so nothing was tried. aeon-pack-scan and mortise-scan count, on top of those, the scans by address sent by the Enclaus pack for Aeon and by the Mortise SDK or MCP server.",
           events: [...USAGE_EVENTS],
           days: [...byDay.entries()].map(([day, counts]) => ({ day, counts })).sort((a, b) => (a.day < b.day ? 1 : -1)),
           totals,
@@ -364,8 +364,8 @@ export function createScanService(options: ServiceOptions): Server {
         if (!addressScans) return send(res, 404, { error: "scanning by address is not on" });
         const address = addressMatch[1];
         const ip = callerIp(req);
-        // The Enclaus pack for Aeon tags its requests, so its scans can be counted (a number only).
-        const fromAeonPack = /^aeon-pack\/[0-9][0-9A-Za-z.-]{0,20}$/.test(header1(req, "x-enclaus-client")?.trim() ?? "");
+        // Known integrations tag their requests (X-Enclaus-Client: <client>/<version>), so their scans can be counted (a number only).
+        const clientEvent = integrationEvent(header1(req, "x-enclaus-client"));
         const day = utcDay(now());
         // A partner key, when sent, must be right: a wrong one is refused rather than quietly treated as public.
         const partnerKey = header1(req, "x-partner-key")?.trim();
@@ -436,7 +436,7 @@ export function createScanService(options: ServiceOptions): Server {
             if (!takeOne()) return null;
             let result = await scan(prepared);
             count(`${partner ? "partner" : "address"}-scan${result.tried === 0 ? "-empty" : ""}` as UsageEvent);
-            if (fromAeonPack) count("aeon-pack-scan");
+            if (clientEvent) count(clientEvent);
             if (result.found) count("found");
             log(`address scan found=${result.found} tried=${result.tried} address=${address} name=${looked.name}${partner ? ` partner=${partner.name}` : ""} waitedMs=${started - received} scanMs=${Date.now() - started}`);
             if (result.tried === 0) {
@@ -584,6 +584,13 @@ export function createScanService(options: ServiceOptions): Server {
       send(res, 500, { error: "the scan failed after payment; contact us with your payment transaction" });
     }
   });
+}
+
+/** The usage event for a known integration's X-Enclaus-Client tag (<client>/<version>), or null. */
+const INTEGRATIONS: Record<string, UsageEvent> = { "aeon-pack": "aeon-pack-scan", mortise: "mortise-scan" };
+export function integrationEvent(tag: string | undefined): UsageEvent | null {
+  const match = /^([a-z][a-z-]{0,30})\/[0-9][0-9A-Za-z.-]{0,20}$/.exec(tag?.trim() ?? "");
+  return match ? (INTEGRATIONS[match[1]!] ?? null) : null;
 }
 
 function header1(req: IncomingMessage, name: string): string | undefined {
