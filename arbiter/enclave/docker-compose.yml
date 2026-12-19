@@ -9,7 +9,7 @@
 #   ARBITER_RPC_URL        RPC for tasks on deployed contracts (forks)
 services:
   arbiter:
-    image: ghcr.io/enclaus/arbiter@sha256:7564ee887b2d2acdb96e987168ff9922dcc4a979335f91392d054b87efce882a
+    image: ghcr.io/enclaus/arbiter@sha256:5ec304f708d863512c7554900cf12c0c73b0cc55bca4ae2435837c73d21a2a61
     restart: always
     environment:
       ARBITER_MODE: TDX
