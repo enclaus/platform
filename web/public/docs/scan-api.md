@@ -110,6 +110,32 @@ The server checks the signature (smart-contract wallets through ERC-1271 too), t
 - `GET /v1/free/<wallet>`: whether free scans are on, and how many that wallet has left today.
 - `GET /v1/usage?days=N`: daily counts of scans by address, partner scans, paid scans and exploits found, for the last N days (default 30, at most 90). Numbers only: no address, IP, wallet, code or exploit is recorded. The [Metrics page](/metrics) reads it.
 
+## Scan a live contract by address
+
+`GET /v1/scan-address/<address>` scans a contract already deployed on Robinhood Chain, for free: no wallet, no payment. Kestrel reads the verified source from Sourcify (then Blockscout), flattens a multi-file contract, and runs the same search on a fresh local chain set up by the scan, not on the live contract or its real state.
+
+| | |
+|---|---|
+| Free quota | 3 scans per IP per day, and a daily ceiling across every caller, reset at 00:00 UTC |
+| Partners | Header `X-Partner-Key` uses the partner's own daily quota instead |
+| Time | One deadline for the whole request (lookup, queue, compile and search), 45 seconds |
+
+A 200 answer has `found`, `summary`, `tried`, `condition` (what broke), `conditionsChecked`, `functionsUsed` (the functions the exploit calls), `contractName` and `compiler`. It never contains the exploit code: the contract is live and the route is free. To get a working exploit, paste the source in a paid scan (`POST /v1/scan`).
+
+Errors carry `error` and `kind`, and none of them uses a scan from the quota:
+
+| Status | `kind` | Meaning |
+|---|---|---|
+| 422 | `not-verified`, `multi-file`, `flatten-failed` | No verified source, or one that cannot be put into one file |
+| 422 | `setup-reverted` | The contract could not be deployed on a fresh chain with simple constructor values, so nothing was scanned |
+| 422 | `no-callable-functions` | No state-changing function Kestrel can call, so nothing was scanned |
+| 422 | `nothing-scanned` | Nothing was scanned for another reason, given in `error` |
+| 504 | `timeout` | The deadline was reached: `time limit reached, nothing charged` |
+| 503 | `fetch-failed` or none | The source could not be fetched, or the queue is full |
+| 429 | | The daily quota is used up |
+
+With a partner key, every answer also has `partner` (`name`, `leftToday`, `perDay`).
+
 ## In your CI (GitHub Action)
 
 Run the same exploit search on the contracts changed in a pull request, on your own CI runner. Add [`enclaus/kestrel-action`](https://github.com/enclaus/kestrel-action):

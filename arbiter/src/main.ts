@@ -5,7 +5,7 @@
 //   ARBITER_CHAIN_RPC_URL  Robinhood Chain RPC for settlement (attest + release); without it /attest is off
 //   ARBITER_TOKEN      optional; when set, /check and /attest need "Authorization: Bearer <token>"
 //   ARBITER_MODE       SIMULATED (keys in ARBITER_KEY_FILE) or TDX (keys and quote from the dstack
-//                      enclave; needs /var/run/dstack.sock, see arbiter/phala/docker-compose.yml)
+//                      enclave; needs /var/run/dstack.sock, see arbiter/enclave/docker-compose.yml)
 
 import path from "node:path";
 import { type EnclaveQuote, enclaveKeysAndQuote } from "./enclave.ts";

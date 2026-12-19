@@ -1,5 +1,5 @@
 # The Enclaus arbiter on Phala Cloud (Intel TDX, dstack). Deployed with:
-#   phala deploy --compose arbiter/phala/docker-compose.yml -e <secrets env file> --instance-type tdx.medium
+#   phala deploy --compose arbiter/enclave/docker-compose.yml -e <secrets env file> --instance-type tdx.medium
 # The sha256 of the app-compose document Phala builds from this file is the "compose hash" the app
 # and anyone else check in the enclave's attestation; it changes with every edit here, including the
 # image digest, so the image is pinned by digest (built in public by the arbiter-image workflow in

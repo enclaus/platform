@@ -212,14 +212,19 @@ describe("EnclausClient", () => {
     const SCAN = "https://scan.test";
     const scanFetch = (async (input: RequestInfo | URL) => {
       const u = String(input);
-      if (u === `${SCAN}/v1/scan-address/0x0000000000000000000000000000000000000001`) return new Response(JSON.stringify({ found: true, summary: "Exploitable. ...", exploitSource: "contract Exploit {}", tried: 3, address: "0x…", contractName: "Vault", compiler: "0.8.24", reason: null }), { headers: { "content-type": "application/json" } });
+      if (u === `${SCAN}/v1/scan-address/0x0000000000000000000000000000000000000001`) return new Response(JSON.stringify({ found: true, summary: "Exploitable. ...", functionsUsed: ["Vault.withdraw(uint256)"], tried: 3, address: "0x…", contractName: "Vault", compiler: "0.8.24", reason: null }), { headers: { "content-type": "application/json" } });
       if (u === `${SCAN}/v1/scan-address/0x0000000000000000000000000000000000000002`) return new Response(JSON.stringify({ found: false, summary: "No working exploit found. ... not an audit ...", exploitSource: null, tried: 20, contractName: "Token", compiler: "0.8.24", reason: "no candidate made the condition true" }), { headers: { "content-type": "application/json" } });
       if (u === `${SCAN}/v1/scan-address/0x0000000000000000000000000000000000000003`) return new Response(JSON.stringify({ error: "this contract is verified across 28 files", kind: "multi-file" }), { status: 422, headers: { "content-type": "application/json" } });
+      if (u === `${SCAN}/v1/scan-address/0x0000000000000000000000000000000000000004`) return new Response(JSON.stringify({ error: "No result: Kestrel could not set Vault up", kind: "setup-reverted" }), { status: 422, headers: { "content-type": "application/json" } });
+      if (u === `${SCAN}/v1/scan-address/0x0000000000000000000000000000000000000005`) return new Response(JSON.stringify({ error: "time limit reached, nothing charged", kind: "timeout" }), { status: 504, headers: { "content-type": "application/json" } });
       return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
     }) as typeof fetch;
     const me = new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), baseUrl: BASE, scanUrl: SCAN, publishedBuildsUrl: PUBLISHED, fetchImpl: scanFetch, verifyQuote: async () => fake.quoteCheck });
     const found = await me.scanAddress("0x0000000000000000000000000000000000000001");
-    expect(found).toMatchObject({ checked: true, found: true, contractName: "Vault", tried: 3 });
+    // The service no longer returns exploit code for a scan by address: exploitSource is null, functionsUsed says what it calls.
+    expect(found).toMatchObject({ checked: true, found: true, contractName: "Vault", tried: 3, exploitSource: null, functionsUsed: ["Vault.withdraw(uint256)"] });
+    expect(await me.scanAddress("0x0000000000000000000000000000000000000004")).toEqual({ checked: false, reason: "No result: Kestrel could not set Vault up", kind: "setup-reverted" });
+    expect(await me.scanAddress("0x0000000000000000000000000000000000000005")).toEqual({ checked: false, reason: "time limit reached, nothing charged", kind: "timeout" });
     const clean = await me.scanAddress("0x0000000000000000000000000000000000000002");
     expect(clean).toMatchObject({ checked: true, found: false });
     const multi = await me.scanAddress("0x0000000000000000000000000000000000000003");

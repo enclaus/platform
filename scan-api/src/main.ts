@@ -21,6 +21,9 @@
 //                                  name:sha256hex (SHA-256 of the key they send as X-Partner-Key; the key
 //                                  itself is never stored here), e.g. kept:9f86d0...
 //   SCAN_PARTNER_PER_DAY           scans by address per partner per UTC day, default 200
+//   SCAN_ADDRESS_DEADLINE_MS       one deadline for a whole scan by address (lookup, queue, flatten, compile, search),
+//                                  default 45000; past it a 504 and the quota back
+//   SCAN_PARTNER_DEADLINE_MS       per-partner override, comma-separated name:ms, e.g. autonomo:40000
 //   SCAN_BLOCKSCOUT_API_KEY        Blockscout PRO API key (optional): scans by address also read contracts verified only on Blockscout. Never logged
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -117,11 +120,32 @@ function parsePartnerKeys(raw: string) {
   return { quota, byKeyHash };
 }
 
+/** A whole number of milliseconds from 1 s to 10 min, or undefined when unset. */
+function positiveMs(raw: string | undefined, name: string): number | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const ms = Number(raw);
+  if (!Number.isInteger(ms) || ms < 1_000 || ms > 600_000) throw new Error(`${name} must be milliseconds between 1000 and 600000`);
+  return ms;
+}
+/** SCAN_PARTNER_DEADLINE_MS ("name:ms,...") into a map by partner name. */
+function parsePartnerDeadlines(raw: string): Map<string, number> {
+  const byName = new Map<string, number>();
+  for (const entry of raw.split(",").map((part) => part.trim()).filter(Boolean)) {
+    const [name, ms] = entry.split(":");
+    const value = positiveMs(ms, "SCAN_PARTNER_DEADLINE_MS");
+    if (!name || value === undefined) throw new Error("SCAN_PARTNER_DEADLINE_MS entries must be name:ms");
+    byName.set(name, value);
+  }
+  return byName;
+}
+
 const addressScans = addressPerIp > 0
   ? {
       perIp: openFreeQuota(addressScansDb, addressPerIp),
       total: openFreeQuota(addressScansDb.replace(/\.sqlite$/, "-total.sqlite"), Number(process.env.SCAN_ADDRESS_TOTAL_PER_DAY ?? 30)),
       partners: parsePartnerKeys(process.env.SCAN_PARTNER_KEYS ?? ""),
+      deadlineMs: positiveMs(process.env.SCAN_ADDRESS_DEADLINE_MS, "SCAN_ADDRESS_DEADLINE_MS"),
+      partnerDeadlineMs: parsePartnerDeadlines(process.env.SCAN_PARTNER_DEADLINE_MS ?? ""),
     }
   : undefined;
 

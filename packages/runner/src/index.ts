@@ -9,6 +9,7 @@ import { type RunResult, type TargetSpec, executeRun, executeRunMulti } from "./
 
 export { EXPLOIT_FLOAT } from "./execute.ts";
 export { type Artifact, type FlattenResult, compile, flattenSources, removeWorkdir } from "./compile.ts";
+export { type CheckedTree, MAX_LEVELS_UP, SourcePathError, checkSourceTree, checkSingleSource, importPathsOf, resolveImport } from "./source-paths.ts";
 export type { RunResult } from "./execute.ts";
 
 export type TaskTarget =

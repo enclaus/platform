@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { DocsPage } from "@/components/DocsPage";
+import { LiveMetrics } from "@/components/LiveMetrics";
 import { docsPages } from "@/content/docs-pages";
 
 // Every docs page is known at build time; anything else is a 404.
@@ -22,7 +23,9 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 }
 
 export default async function DocsSlugPage({ params }: { params: Promise<{ slug: string }> }) {
-  const page = docsPages[(await params).slug];
+  const slug = (await params).slug;
+  const page = docsPages[slug];
   if (!page) notFound();
-  return <DocsPage html={page.html} />;
+  // The verify page shows live numbers from /api/metrics, so they never go stale in the static page.
+  return <DocsPage html={page.html} topSlot={slug === "verify" ? <LiveMetrics /> : undefined} />;
 }

@@ -250,6 +250,38 @@ export function verifyCreatedAgreement(created: CreatedAgreement, expected: { pa
   if (created.termsHash !== expectedTermsHash(expected.commitment)) fail("terms hash");
 }
 
+/**
+ * Checks what the AgreementCreated event leaves out: the release condition and the expiry. A
+ * requester could otherwise call createAgreement directly with another attester (so our arbiter's
+ * attest reverts) or an expiry of minutes (so they refund before the worker is paid) and still pass
+ * verifyCreatedAgreement. Reads the createAgreement call itself, so the lock must be a direct call
+ * to Bull's contract (what /lock/prepare returns); a call through a contract wallet is refused.
+ */
+export function verifyAgreementCall(
+  tx: { to: Address | null; input: Hex },
+  created: CreatedAgreement,
+  expected: { arbiter: Address; minExpiry: bigint },
+): void {
+  const fail = (why: string): never => {
+    throw new EscrowError(`the lock transaction does not match the task: ${why}`);
+  };
+  if (!tx.to || !isAddressEqual(tx.to, created.contract)) fail("send createAgreement straight to Bull's contract from your wallet (not through another contract)");
+  let call: ReturnType<typeof decodeFunctionData<typeof AGREEMENT_ABI>> | undefined;
+  try {
+    call = decodeFunctionData({ abi: AGREEMENT_ABI, data: tx.input });
+  } catch {
+    fail("it is not a createAgreement call");
+  }
+  if (call!.functionName !== "createAgreement") fail("it is not a createAgreement call");
+  const [params] = call!.args as unknown as [{ payee: Address; amount: bigint; expiry: bigint; termsHash: Hex; conditions: readonly { kind: number; target: Address; data: Hex; value: bigint }[] }];
+  // The call must be the one that made this event (one createAgreement per transaction).
+  if (!isAddressEqual(params.payee, created.payee) || params.amount !== created.amount || params.termsHash !== created.termsHash || params.expiry !== created.expiry) fail("the call and the event differ");
+  if (params.conditions.length !== 1) fail("expected exactly one condition");
+  const [condition] = params.conditions;
+  if (condition.kind !== CONDITION_ATTEST || !isAddressEqual(condition.target, expected.arbiter) || condition.data !== "0x" || condition.value !== 0n) fail("the condition is not 'attest by our arbiter'");
+  if (created.expiry < expected.minExpiry) fail("the agreement expires before the task's deadline");
+}
+
 /** Reads the agreement id from the createAgreement receipt. */
 export function agreementIdFromReceipt(receipt: TransactionReceipt): bigint {
   for (const log of receipt.logs) {

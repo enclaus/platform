@@ -96,6 +96,18 @@ export async function checkBox(box: unknown, recipients: string | (string | null
   return { box: b, id };
 }
 
+/**
+ * Format v2 (hybrid post-quantum, X-Wing) is required for new sealed data since 2026-12-15 (user's
+ * decision; v1 was accepted from old SDKs for the two weeks after v2 shipped on 2026-12-04). v1 boxes
+ * already stored still open, and tasks already in progress with a worker's v1 key may finish in v1.
+ */
+export const FORMAT_V1_REFUSED =
+  "uses sealing format v1, which Enclaus no longer accepts for new data: seal with format v2 (X-Wing). Update @enclaus/sdk and @enclaus/mcp to 0.5.0 or later, or use the forms on enclaus.dev";
+
+export function requireFormatV2(box: AnySealedBox, label: string): void {
+  if (box.v !== 2) throw new ApiError(400, `${label} ${FORMAT_V1_REFUSED}`);
+}
+
 /** Checks only a sealed box's shape (either format) and returns its hash; for boxes whose recipient the server does not know. */
 export async function checkBoxShape(box: unknown, label: string): Promise<{ box: AnySealedBox; id: string }> {
   const b = box as AnySealedBox;

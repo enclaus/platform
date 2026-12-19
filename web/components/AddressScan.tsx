@@ -54,7 +54,7 @@ export function AddressScan() {
         </div>
       </form>
 
-      {busy ? <div className="precheck-verify" role="status"><p>Fetching the verified source, then Kestrel tries to break it on a fresh local chain. This can take a minute or two.</p></div> : null}
+      {busy ? <div className="precheck-verify" role="status"><p>Fetching the verified source, then Kestrel tries to break it on a fresh local chain. This takes up to 45 seconds.</p></div> : null}
       {stage.name === "done" ? <Answer address={stage.address} answer={stage.answer} /> : null}
     </section>
   );

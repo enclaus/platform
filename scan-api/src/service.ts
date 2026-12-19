@@ -4,6 +4,11 @@
 //   GET  /.well-known/x402   machine-readable description of the paid endpoint (free)
 //   GET  /v1/free/<wallet>   free scans that wallet has left today (free)
 //   GET  /v1/usage[?days=N]  daily counts of scans by address, partner and paid scans (numbers only, free)
+//   GET  /v1/scan-address/<address>  free scan of a verified contract (per-IP caps, or a partner key). Never
+//                            returns exploit code; nothing scanned is a 422 and a run past the deadline a
+//                            504, and neither uses a scan from the quota
+//   GET  /v1/scan            the 402 offer only (an x402 directory's probe; never scans). A POST with no
+//                            body or {} and no payment gets the same 402
 //   POST /v1/scan            { source, scenarioEth?, condition? } -> Kestrel's search result (paid, x402;
 //                            or free for a token holder with a holder pass, a few a day: see freeScans)
 //                            Forgiving: no Scenario is fine (one is written), no or bad condition is fine
@@ -39,6 +44,14 @@ const VERDICT_TTL_MS = 10 * 60_000;
 const MAX_VERDICTS = 200;
 /** Scans that run side by side (each compiles and runs anvil; the server has 2 CPUs). */
 const DEFAULT_CONCURRENT = 2;
+/** Whole-request deadline for a scan by address (lookup, queue, flatten, compile, search). */
+export const DEFAULT_ADDRESS_DEADLINE_MS = 45_000;
+/** Time kept back from the search budget (a candidate already running is not interrupted): 8 s, or a
+ *  quarter of a shorter deadline. */
+const searchMarginMs = (deadlineMs: number) => Math.min(8_000, Math.floor(deadlineMs / 4));
+
+/** Thrown when a scan by address runs out of its deadline. */
+class DeadlineError extends Error {}
 
 export interface ServiceOptions {
   price: PriceConfig;
@@ -82,6 +95,14 @@ export interface ServiceOptions {
      * partner's name. Only hashes are held, so the config never contains a usable key.
      */
     partners?: { quota: FreeQuota; byKeyHash: Map<string, string> };
+    /**
+     * One deadline for a whole scan by address, from the moment the request arrives: lookup, queue wait,
+     * flatten, compile and search (default 45 s). Past it the caller gets a 504 and the quota back.
+     * Partner gateways that charge per answer need a hard ceiling under their own timeout.
+     */
+    deadlineMs?: number;
+    /** Per-partner override of deadlineMs, keyed by partner name. */
+    partnerDeadlineMs?: Map<string, number>;
     /** Test seam: default lookupAddressSource (Sourcify over HTTPS). */
     lookup?: (address: string) => Promise<{ source: string; name: string; compiler: string }>;
   };
@@ -152,11 +173,11 @@ export function conditionInWords(condition: Condition): string {
 }
 
 /** A ready-to-relay answer in plain words, so whoever called the scan can pass it on as it is. */
-export function summaryOf(result: { found: boolean; tried: number; exploitSource: string | null; condition: Condition | null; conditionsChecked: Condition[]; functionsUsed: string[]; reason: string | null }): string {
+export function summaryOf(result: { found: boolean; tried: number; exploitSource: string | null; condition: Condition | null; conditionsChecked: Condition[]; functionsUsed: string[]; reason: string | null }, exploitReturned = true): string {
   const broke = result.condition ?? result.conditionsChecked[0];
   if (result.found && broke) {
     const used = result.functionsUsed.length ? ` The exploit calls ${result.functionsUsed.join(", ")}.` : "";
-    return `Exploitable. Kestrel wrote an exploit and ran it on a fresh chain, and it worked: ${conditionInWords(broke)}.${used} The exploit contract (its run(target) is the attack) is in exploitSource. Fix the contract and scan it again before deploying.`;
+    return `Exploitable. Kestrel wrote an exploit and ran it on a fresh chain, and it worked: ${conditionInWords(broke)}.${used} ${exploitReturned ? "The exploit contract (its run(target) is the attack) is in exploitSource." : "The exploit code is not returned for a scan by address."} Fix the contract and scan it again before deploying.`;
   }
   const checked = result.conditionsChecked.map(conditionInWords).join("; ");
   if (result.tried === 0 && result.reason) return `No result: ${result.reason}`;
@@ -183,8 +204,22 @@ export function createScanService(options: ServiceOptions): Server {
   // A small slot pool: at most `concurrent` jobs run, the rest wait in arrival order.
   let running = 0;
   const parked: Array<() => void> = [];
-  async function inSlot<T>(work: () => Promise<T>): Promise<T> {
-    if (running >= concurrent) await new Promise<void>((resolve) => parked.push(resolve));
+  async function inSlot<T>(work: () => Promise<T>, deadline?: number): Promise<T> {
+    if (running >= concurrent) {
+      await new Promise<void>((resolve, reject) => {
+        const turn = () => {
+          if (timer) clearTimeout(timer);
+          resolve();
+        };
+        parked.push(turn);
+        // A caller with a deadline leaves the queue when it runs out, without taking a slot.
+        const timer = deadline === undefined ? null : setTimeout(() => {
+          const at = parked.indexOf(turn);
+          if (at >= 0) parked.splice(at, 1);
+          reject(new DeadlineError("deadline reached while queued"));
+        }, Math.max(0, deadline - Date.now()));
+      });
+    }
     running++;
     try {
       return await work();
@@ -209,7 +244,7 @@ export function createScanService(options: ServiceOptions): Server {
       ? { perDay: options.freeScans.quota.perDay, minTokens: options.freeScans.minTokens, token: options.freeScans.tokenSymbol, resets: "00:00 UTC", how: "Send header X-Holder-Pass: <wallet>.<validUntil>.<signature>, a signed holder pass (see the docs). Without free scans left, the normal payment offer comes back." }
       : null,
     addressScans: options.addressScans
-      ? { endpoint: `${options.publicUrl.replace(/\/$/, "")}/v1/scan-address/<address>`, perIpPerDay: options.addressScans.perIp.perDay, totalPerDay: options.addressScans.total.perDay, note: "GET, no wallet, free. For a contract verified on Sourcify or Blockscout; a multi-file contract is flattened and scanned." }
+      ? { endpoint: `${options.publicUrl.replace(/\/$/, "")}/v1/scan-address/<address>`, perIpPerDay: options.addressScans.perIp.perDay, totalPerDay: options.addressScans.total.perDay, deadlineSeconds: (options.addressScans.deadlineMs ?? DEFAULT_ADDRESS_DEADLINE_MS) / 1000, note: "GET, no wallet, free. For a contract verified on Sourcify or Blockscout; a multi-file contract is flattened and scanned. Returns the verdict, what broke and the functions the exploit calls, never the exploit code. Nothing scanned is a 422 (kind setup-reverted, no-callable-functions or nothing-scanned) and a run past the deadline a 504 (kind timeout); neither uses a scan from the quota." }
       : null,
     usage: options.usage ? `${options.publicUrl.replace(/\/$/, "")}/v1/usage` : null,
     docs: "https://enclaus.dev/docs/scan-api",
@@ -257,24 +292,33 @@ export function createScanService(options: ServiceOptions): Server {
 
   /** Scans the prepared setup; if it cannot be deployed, tries the fallbacks, and if every one fails
    *  still answers (found: false, with the reason) rather than an error: the caller has paid. */
-  async function scan(prepared: Prepared) {
+  async function scan(prepared: Prepared, deadline?: { at: number; marginMs: number }) {
     let lastError = "";
+    // With a deadline, each attempt gets only the time that is left (never a fresh full budget).
+    const budget = () => {
+      if (deadline === undefined) return timeBudgetMs;
+      const left = deadline.at - Date.now() - deadline.marginMs;
+      if (left <= 0) throw new DeadlineError("deadline reached before the search");
+      return Math.min(timeBudgetMs, left);
+    };
     for (const attempt of [prepared, ...(prepared.fallbacks ?? [])]) {
       try {
-        const result = await scanOnce(attempt);
+        const result = await scanOnce(attempt, budget());
         // The caller's own setup deployed but found nothing: it may have set the contract up wrong
         // (wrong contract, no funds), so try the API's own setup once before answering "not found".
         const own = prepared.fallbacks?.find((f) => f.ownSetup);
         if (!result.found && attempt === prepared && own) {
           try {
-            const second = await scanOnce(own);
+            const second = await scanOnce(own, budget());
             if (second.found) return second;
-          } catch {
+          } catch (error) {
+            if (error instanceof DeadlineError) return result;
             // our own setup did not deploy either: keep the caller's answer
           }
         }
         return result;
       } catch (error) {
+        if (error instanceof DeadlineError) throw error;
         lastError = ((error as { shortMessage?: string }).shortMessage ?? (error as Error).message).split(String.fromCharCode(10))[0].slice(0, 200);
         console.error("scan setup failed, trying the next one"); // no message: a revert reason is text from the source
       }
@@ -284,11 +328,11 @@ export function createScanService(options: ServiceOptions): Server {
       summary: `No result: the contract could not be set up on a fresh chain (its deployment reverted), so nothing was scanned. Send the contract without a Scenario, or a Scenario whose constructor deploys it without reverting.`,
       exploitSource: null, profile: null, tried: 0, durationMs: 0,
       reason: `the contract could not be set up on a fresh chain (its deployment reverted: ${lastError}). Send the contract without a Scenario, or a Scenario whose constructor deploys it without reverting.`,
-      condition: null, conditionsChecked: prepared.conditions, scenarioEth: prepared.scenarioEth, notes: prepared.notes, functionsSeen: [],
+      condition: null, conditionsChecked: prepared.conditions, scenarioEth: prepared.scenarioEth, notes: prepared.notes, functionsSeen: [], functionsUsed: [] as string[],
     };
   }
 
-  async function scanOnce(prepared: Prepared) {
+  async function scanOnce(prepared: Prepared, budgetMs = timeBudgetMs) {
     const result = await options.search({
       source: prepared.source,
       scenarioEth: prepared.scenarioEth,
@@ -296,7 +340,7 @@ export function createScanService(options: ServiceOptions): Server {
       conditions: prepared.conditions,
       guessed: prepared.guessed,
       maxCandidates,
-      timeBudgetMs,
+      timeBudgetMs: budgetMs,
     });
     const exploitSource = result.exploitSource ?? null;
     const functionsUsed = exploitSource ? [...new Set(result.surface.filter((fn) => exploitSource.includes(`"${fn.signature}"`)).map((fn) => `${fn.contract}.${fn.signature}`))] : [];
@@ -305,6 +349,7 @@ export function createScanService(options: ServiceOptions): Server {
       found: result.found,
       summary,
       exploitSource,
+      functionsUsed,
       profile: result.profile ?? null,
       tried: result.tried,
       durationMs: result.durationMs,
@@ -367,6 +412,7 @@ export function createScanService(options: ServiceOptions): Server {
         // Known integrations tag their requests (X-Enclaus-Client: <client>/<version>), so their scans can be counted (a number only).
         const clientEvent = integrationEvent(header1(req, "x-enclaus-client"));
         const day = utcDay(now());
+        const received = Date.now();
         // A partner key, when sent, must be right: a wrong one is refused rather than quietly treated as public.
         const partnerKey = header1(req, "x-partner-key")?.trim();
         let partner: { name: string; quota: FreeQuota } | null = null;
@@ -399,18 +445,35 @@ export function createScanService(options: ServiceOptions): Server {
         // like a public per-IP fallback. A refusal consumes no quota, so leftToday is unchanged.
         const partnerInfo = () => (partner ? { partner: { name: partner.name, leftToday: partner.quota.left(partner.name, day), perDay: partner.quota.perDay } } : {});
         if (waiting >= maxWaiting) return send(res, 503, { error: "busy: try again in a minute", ...partnerInfo() });
-        let looked: AddressSource;
-        try {
-          looked = await (addressScans.lookup ?? lookupAddressSource)(address);
-        } catch (error) {
-          if (error instanceof AddressLookupError) return send(res, error.kind === "fetch-failed" ? 503 : 422, { error: error.message, kind: error.kind, ...partnerInfo() });
-          throw error;
-        }
+        // One deadline for the whole request, counted from now: lookup, queue wait, flatten, compile and
+        // search all come out of it. Past it the caller gets a 504 and the quota back, even if a candidate
+        // is still running in the background (it finishes there and its result is dropped).
+        const deadlineMs = (partner && addressScans.partnerDeadlineMs?.get(partner.name)) || addressScans.deadlineMs || DEFAULT_ADDRESS_DEADLINE_MS;
+        const deadline = received + deadlineMs;
+        let abandoned = false;
+        let took = false;
+        const giveBackOnce = () => {
+          if (!took) return;
+          took = false;
+          giveBack();
+        };
+        const notCounted = partner ? "This did not count against the partner quota." : "This did not use one of your free scans.";
+        type AddressAnswer = { status: number; body: Record<string, unknown> };
         waiting++;
-        const received = Date.now();
-        try {
+        const work = (async (): Promise<AddressAnswer> => {
+          let looked: AddressSource;
+          try {
+            looked = await (addressScans.lookup ?? lookupAddressSource)(address);
+          } catch (error) {
+            if (error instanceof AddressLookupError) throw new HttpError(error.kind === "fetch-failed" ? 503 : 422, error.message, error.kind);
+            throw error;
+          }
           const outcome = await inSlot(async () => {
             const started = Date.now();
+            const checkTime = () => {
+              if (abandoned || Date.now() >= deadline) throw new DeadlineError("deadline reached");
+            };
+            checkTime();
             // A multi-file verified contract is flattened into one self-contained source first; a
             // flatten failure (an import we cannot resolve, a size cap) is a clear could-not-check, before any quota is used.
             let scanSource: string;
@@ -425,6 +488,7 @@ export function createScanService(options: ServiceOptions): Server {
                 await removeWorkdir(flat.workdir);
               }
             }
+            checkTime();
             let prepared: Prepared;
             try {
               prepared = await prepare({ source: scanSource, condition: null });
@@ -432,30 +496,59 @@ export function createScanService(options: ServiceOptions): Server {
               if (error instanceof PrepareError) throw new HttpError(400, `${looked.name} was fetched but could not be scanned: ${error.message}`, error.reason);
               throw error;
             }
+            checkTime();
             // Counted only now that there is something to scan, and checked again in the same statement.
             if (!takeOne()) return null;
-            let result = await scan(prepared);
+            took = true;
+            const result = await scan(prepared, { at: deadline, marginMs: searchMarginMs(deadlineMs) });
+            // Past the deadline the caller already has its 504 and the quota back: drop this result.
+            if (abandoned) throw new DeadlineError("deadline reached during the search");
             count(`${partner ? "partner" : "address"}-scan${result.tried === 0 ? "-empty" : ""}` as UsageEvent);
             if (clientEvent) count(clientEvent);
             if (result.found) count("found");
             log(`address scan found=${result.found} tried=${result.tried} address=${address} name=${looked.name}${partner ? ` partner=${partner.name}` : ""} waitedMs=${started - received} scanMs=${Date.now() - started}`);
-            if (result.tried === 0) {
-              // Nothing was tried, so this was not a scan: give the free scan back.
-              giveBack();
-              // The paste-mode advice ("send a Scenario") means nothing here: the visitor gave only an address.
-              if (/could not be set up/.test(result.reason ?? "")) {
-                const why = `Kestrel could not set ${looked.name} up on a fresh local chain on its own (deploying it with simple constructor values reverted), so nothing was scanned. Contracts behind a proxy, or that need specific constructor arguments or other contracts, often need a setup written by hand: paste the source with a Scenario contract in Pre-check. This did not use one of your free scans.`;
-                result = { ...result, summary: `No result: ${why}`, reason: why };
-              } else {
-                result = { ...result, summary: `${result.summary} This did not use one of your free scans.` };
-              }
-            }
             return result;
-          });
-          if (!outcome) return send(res, 429, { error: `the ${partner ? "partner quota" : "free daily budget"} for scans by address is used up, reset at 00:00 UTC`, ...partnerInfo() });
-          return send(res, 200, { ...outcome, payment: null, address, contractName: looked.name, compiler: looked.compiler, ...partnerInfo() });
+          }, deadline);
+          if (!outcome) return { status: 429, body: { error: `the ${partner ? "partner quota" : "free daily budget"} for scans by address is used up, reset at 00:00 UTC` } };
+          if (outcome.tried === 0) {
+            // Nothing was tried, so this was not a scan: give the quota back, and answer with an error so a
+            // gateway that charges on any non-error answer does not charge for it.
+            giveBackOnce();
+            const reason = outcome.reason ?? "";
+            if (/time budget used up/.test(reason)) throw new DeadlineError("deadline reached before the first candidate");
+            // The paste-mode advice ("send a Scenario") means nothing here: the caller gave only an address.
+            if (/could not be set up/.test(reason)) {
+              return { status: 422, body: { error: `No result: Kestrel could not set ${looked.name} up on a fresh local chain on its own (deploying it with simple constructor values reverted), so nothing was scanned. Contracts behind a proxy, or that need specific constructor arguments or other contracts, often need a setup written by hand: paste the source with a Scenario contract in Pre-check. ${notCounted}`, kind: "setup-reverted" } };
+            }
+            if (/no state-changing functions/.test(reason)) {
+              return { status: 422, body: { error: `No result: ${looked.name} has no state-changing functions Kestrel can call, so nothing was scanned. ${notCounted}`, kind: "no-callable-functions" } };
+            }
+            return { status: 422, body: { error: `No result: ${reason || "nothing was scanned"}. ${notCounted}`, kind: "nothing-scanned" } };
+          }
+          // Never the exploit code on a scan by address: the route is free and the contract is live, so a
+          // working exploit would be handed to anyone who asks. The verdict, what broke and how stay.
+          const { exploitSource, ...rest } = outcome;
+          const summary = outcome.found ? summaryOf({ ...outcome, exploitSource }, false) : outcome.summary;
+          return { status: 200, body: { ...rest, summary, payment: null, address, contractName: looked.name, compiler: looked.compiler } };
+        })();
+        // The background work keeps its queue place until it really ends, whatever was answered.
+        void work.catch(() => undefined).finally(() => waiting--);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<"timeout">((resolve) => {
+          timer = setTimeout(() => resolve("timeout"), Math.max(0, deadline - Date.now()));
+        });
+        try {
+          const answer = await Promise.race([work, timeout]);
+          if (answer === "timeout") throw new DeadlineError("deadline reached");
+          return send(res, answer.status, { ...answer.body, ...partnerInfo() });
         } catch (error) {
-          // A could-not-check from flatten or setup (e.g. a Yul contract): send it here, with the partner
+          if (error instanceof DeadlineError) {
+            abandoned = true;
+            giveBackOnce();
+            log(`address timeout address=${address}${partner ? ` partner=${partner.name}` : ""} afterMs=${Date.now() - received}`);
+            return send(res, 504, { error: "time limit reached, nothing charged", kind: "timeout", ...partnerInfo() });
+          }
+          // A could-not-check from lookup, flatten or setup (e.g. a Yul contract): send it here, with the partner
           // field and the kind, rather than letting it fall through to the generic handler that drops both.
           if (error instanceof HttpError) {
             if (error.status !== 400 || !error.message.includes("nothing was charged")) log(`address refusal ${error.status}${error.logReason ? ` kind=${error.logReason}` : ""} address=${address}${partner ? ` partner=${partner.name}` : ""}`);
@@ -463,14 +556,28 @@ export function createScanService(options: ServiceOptions): Server {
           }
           throw error;
         } finally {
-          waiting--;
+          clearTimeout(timer);
         }
       }
 
       if (path !== "/v1/scan") return send(res, 404, { error: "not found" });
+
+      // A probe: GET, or a POST with no body or an empty JSON object and no payment. x402 directories
+      // check a listed URL this way, so it gets the plain 402 offer. It never compiles or scans anything,
+      // never charges and is not counted as an offer.
+      const probe = () => {
+        res.setHeader("PAYMENT-REQUIRED", encodeHeader(paymentRequired(req402)));
+        log(`probe answered (402) method=${req.method}`);
+        return send(res, 402, paymentRequired(req402, "payment required: POST { source } with a payment"));
+      };
+      if (req.method === "GET" || req.method === "HEAD") return probe();
       if (req.method !== "POST") return send(res, 405, { error: "use POST" });
 
-      const request = parseScanRequest(await readJson(req));
+      const body = await readBody(req);
+      const paid = Boolean(header1(req, "payment-signature") ?? header1(req, "x-payment"));
+      if (!paid && isEmptyBody(body)) return probe();
+      if (!(req.headers["content-type"] ?? "").includes("application/json")) throw new HttpError(415, "send JSON");
+      const request = parseScanRequest(parseJson(body));
       if (waiting >= maxWaiting) throw new HttpError(503, "busy: try again in a minute (nothing was charged)");
 
       const header = header1(req, "payment-signature") ?? header1(req, "x-payment");
@@ -610,8 +717,7 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
-  if (!(req.headers["content-type"] ?? "").includes("application/json")) throw new HttpError(415, "send JSON");
+async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -619,9 +725,25 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
     if (size > MAX_BODY_BYTES) throw new HttpError(413, "request too large");
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function parseJson(text: string): unknown {
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return JSON.parse(text);
   } catch {
     throw new HttpError(400, "body is not valid JSON");
+  }
+}
+
+/** No body at all, or an empty JSON object: what a directory's unpaid probe sends. */
+function isEmptyBody(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed === "") return true;
+  try {
+    const value = JSON.parse(trimmed);
+    return value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0;
+  } catch {
+    return false;
   }
 }

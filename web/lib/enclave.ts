@@ -123,14 +123,38 @@ async function verifyQuote(quote: Uint8Array): Promise<QuoteCheck> {
   return { status: String(verified.status), reportData: td.reportData, rtMr3: td.rtMr3 };
 }
 
+/** How long a verified attestation may be reused while the arbiter is stopped or unreachable. */
+export const ATTESTATION_REUSE_SECONDS = 7 * 24 * 3600;
+
+const plainHash = (hash: string | null | undefined) => (hash ?? "").trim().toLowerCase().replace(/^0x/, "");
+
+/** A SIMULATED arbiter has no quote; it is accepted only from a loopback ARBITER_URL (local development). */
+export function simulatedArbiterAllowed(env: Env): boolean {
+  try {
+    return ["127.0.0.1", "localhost", "[::1]"].includes(new URL(text(env, "ARBITER_URL")).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** A stored attestation may stand in for a live one only if it was TDX-verified by this app, recently,
+ *  for a build that is still published (a build removed from ARBITER_COMPOSE_HASHES stops at once). */
+export function reusableAttestation(last: Attestation | null, published: string[], nowSeconds: number): Attestation | null {
+  if (!last || last.mode !== "TDX" || !last.verifiedAt) return null;
+  if (nowSeconds - last.verifiedAt > ATTESTATION_REUSE_SECONDS) return null;
+  if (!published.map(plainHash).includes(plainHash(last.composeHash))) return null;
+  return last;
+}
+
 /**
- * The arbiter's keys to seal to, verified. Live from the arbiter when it is up (re-verified when the
- * quote changes), otherwise the last verified copy. SIMULATED arbiters are passed through as before,
- * labelled; they have no quote to verify.
+ * The arbiter's keys to seal to, verified; fails closed. Live from the arbiter when it is up
+ * (re-verified when the quote changes), otherwise the last verified copy if reusableAttestation()
+ * accepts it. A SIMULATED arbiter is refused unless ARBITER_URL is a loopback address.
  */
 export async function currentAttestation(env: Env, db: Db): Promise<Attestation> {
+  const published = text(env, "ARBITER_COMPOSE_HASHES").split(",");
   const cached = await readState(db, "attestation");
-  const last = cached ? (JSON.parse(cached.value) as Attestation) : null;
+  const last = reusableAttestation(cached ? (JSON.parse(cached.value) as Attestation) : null, published, Math.floor(Date.now() / 1000));
   const response = await arbiterRequest(env, "/attestation", {}, 6_000);
   if (!response?.ok) {
     if (last) return last;
@@ -138,9 +162,11 @@ export async function currentAttestation(env: Env, db: Db): Promise<Attestation>
     throw new ArbiterUnavailable("the arbiter is not reachable right now");
   }
   const live = (await response.json()) as Attestation;
-  if (live.mode !== "TDX") return live;
-  if (last && last.quote === live.quote && last.appCompose === live.appCompose && last.verifiedAt) return last;
-  const published = text(env, "ARBITER_COMPOSE_HASHES").split(",");
+  if (live.mode !== "TDX") {
+    if (simulatedArbiterAllowed(env)) return live;
+    throw new AttestationError("the arbiter did not return a TDX attestation");
+  }
+  if (last && last.quote === live.quote && last.appCompose === live.appCompose) return last;
   const result = await verifyArbiterAttestation(live, { verifyQuote, publishedComposeHashes: published });
   const verified: Attestation = { ...live, verifiedAt: Math.floor(Date.now() / 1000), tcbStatus: result.tcbStatus };
   await writeState(db, "attestation", JSON.stringify(verified));

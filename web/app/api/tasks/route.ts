@@ -4,7 +4,8 @@
 import { NextResponse } from "next/server";
 import { amountUnits } from "@enclaus/escrow";
 import { checkPostLimits } from "@/lib/limits";
-import { ApiError, arbiterAttestation, checkBox, isSealingKey, publicTask, readJson, requireWallet, route } from "@/lib/api";
+import { ApiError, FORMAT_V1_REFUSED, arbiterAttestation, checkBox, isSealingKey, publicTask, readJson, requireFormatV2, requireWallet, route } from "@/lib/api";
+import { sealingKeyVersion } from "@enclaus/core";
 import { addBox, applyEvent, createTask, tasksForWorker, tasksOf } from "@/lib/db";
 import { openTasksFor } from "@/lib/first-look";
 import { currentWallet } from "@/lib/session";
@@ -57,7 +58,8 @@ export const POST = route(async (request: Request) => {
   if (!Number.isInteger(body.deadlineHours) || body.deadlineHours < 24 || body.deadlineHours > 720) throw new ApiError(400, "deadlineHours must be 24 to 720");
   const summary = String(body.summary ?? "").trim();
   if (summary.length < 3 || summary.length > 280 || /[<>]/.test(summary)) throw new ApiError(400, "summary must be 3 to 280 characters, no < or >");
-  if (!isSealingKey(body.requesterKey)) throw new ApiError(400, "requesterKey must be a sealing public key (32-byte X25519 or 1216-byte X-Wing, lowercase hex)");
+  if (!isSealingKey(body.requesterKey)) throw new ApiError(400, "requesterKey must be your 1216-byte X-Wing sealing public key (lowercase hex)");
+  if (sealingKeyVersion(body.requesterKey) !== 2) throw new ApiError(400, `requesterKey is an X25519 key: it ${FORMAT_V1_REFUSED}`);
   const kind = body.kind ?? "exclusive";
   if (kind !== "exclusive" && kind !== "contest") throw new ApiError(400, "kind must be exclusive or contest");
   let publicTerms: string | undefined;
@@ -79,6 +81,8 @@ export const POST = route(async (request: Request) => {
   const arbiter = await arbiterAttestation();
   const arbiterBox = await checkBox(body.terms?.arbiter, [arbiter.sealingPublicKey, arbiter.sealingPublicKeyV2], "terms for the arbiter");
   const requesterBox = await checkBox(body.terms?.requester, body.requesterKey, "terms for the requester");
+  requireFormatV2(arbiterBox.box, "terms for the arbiter");
+  requireFormatV2(requesterBox.box, "terms for the requester");
 
   const db = database();
   await createTask(db, { id: body.id, requester, bountyUsdg: String(body.bountyUsdg), maxAttempts: body.maxAttempts, commitment: body.commitment, publicSummary: summary, deadlineHours: body.deadlineHours, kind, publicTerms, holderMin });

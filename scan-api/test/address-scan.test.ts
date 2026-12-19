@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Address } from "viem";
-import type { SearchResult } from "@enclaus/kestrel";
+import type { SearchInput, SearchResult } from "@enclaus/kestrel";
 import { AddressLookupError, pickScannableFile, scannable } from "../src/address-lookup.ts";
 import { openFreeQuota } from "../src/free-quota.ts";
 import { createScanService } from "../src/service.ts";
@@ -18,7 +18,7 @@ const SCENARIO = "pragma solidity 0.8.24;\ncontract Coin { mapping(address => ui
 
 type Lookup = (address: string) => Promise<{ source: string; name: string; compiler: string }>;
 
-function makeServer(opts: { lookup: Lookup; perIp?: number; total?: number; partnerPerDay?: number; search?: () => Promise<SearchResult> }) {
+function makeServer(opts: { lookup: Lookup; perIp?: number; total?: number; partnerPerDay?: number; search?: (input: SearchInput) => Promise<SearchResult>; deadlineMs?: number; partnerDeadlineMs?: Map<string, number> }) {
   const dir = mkdtempSync(path.join(tmpdir(), "enclaus-address-scan-"));
   const perIp = openFreeQuota(path.join(dir, "ip.sqlite"), opts.perIp ?? 3);
   const total = openFreeQuota(path.join(dir, "total.sqlite"), opts.total ?? 30);
@@ -29,7 +29,7 @@ function makeServer(opts: { lookup: Lookup; perIp?: number; total?: number; part
     publicUrl: "https://kestrel.example",
     relayer: "0x00000000000000000000000000000000000000cc",
     now: () => 1_800_000_000n,
-    addressScans: { perIp, total, partners, lookup: opts.lookup },
+    addressScans: { perIp, total, partners, lookup: opts.lookup, deadlineMs: opts.deadlineMs, partnerDeadlineMs: opts.partnerDeadlineMs },
     prepare: async (request) => ({ source: request.source, scenarioEth: "10", conditions: [{ template: "funds-leave", asset: { kind: "erc20" } }], notes: [] }),
     settle: async () => { throw new Error("must not be called: address scans are free"); },
     search: opts.search ?? (async (): Promise<SearchResult> => ({ found: true, exploitSource: "contract Exploit {}", tried: 2, durationMs: 10, surface: [] })),
@@ -186,25 +186,140 @@ describe("scan by address", () => {
     }
   });
 
-  it("gives the free scan back and drops the paste-mode advice when the contract cannot be set up", async () => {
+  it("answers 422 setup-reverted, gives the free scan back and drops the paste-mode advice when the contract cannot be set up", async () => {
     // Every search throws, as when the deployment reverts: scan() answers tried 0 with "could not be set up".
     const { service, cleanup } = makeServer({ lookup: async () => ({ source: SCENARIO, name: "Coin", compiler: "0.8.24" }), perIp: 1, search: async () => { throw new Error("Execution reverted"); } });
     const { url, close } = await listen(service);
     try {
       const get = () => fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "cf-connecting-ip": "9.9.9.20" } });
       const first = await get();
-      expect(first.status).toBe(200);
+      expect(first.status).toBe(422);
       const body = await first.json();
-      expect(body.tried).toBe(0);
-      expect(body.summary).toContain("could not set Coin up");
-      expect(body.summary).toContain("did not use one of your free scans");
-      expect(body.summary).not.toContain("Send the contract without a Scenario");
-      expect((await get()).status).toBe(200); // the only free scan was given back, so a second try is allowed
+      expect(body.kind).toBe("setup-reverted");
+      expect(body.error).toContain("could not set Coin up");
+      expect(body.error).toContain("did not use one of your free scans");
+      expect(body.error).not.toContain("Send the contract without a Scenario");
+      expect((await get()).status).toBe(422); // the only free scan was given back, so a second try is allowed (not 429)
     } finally {
       await close();
       cleanup();
     }
   });
+
+  it("never returns the exploit code, and says so in the summary, while keeping what broke and how", async () => {
+    const exploit = "contract Exploit { function run(address t) external { (bool ok,) = t.call(abi.encodeWithSignature(\"mint(address,uint256)\", address(this), 1)); ok; } }";
+    const { service, cleanup } = makeServer({
+      lookup: async () => ({ source: SCENARIO, name: "Coin", compiler: "0.8.24" }),
+      search: async () => ({ found: true, exploitSource: exploit, tried: 3, durationMs: 10, surface: [{ contract: "Coin", signature: "mint(address,uint256)" } as never], condition: { template: "funds-leave", asset: { kind: "erc20" } } }),
+    });
+    const { url, close } = await listen(service);
+    try {
+      for (const headers of [{ "cf-connecting-ip": "9.9.9.30" }, { "x-partner-key": PARTNER_KEY }]) {
+        const response = await fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers });
+        expect(response.status).toBe(200);
+        const text = await response.text();
+        expect(text).not.toContain("contract Exploit");
+        const body = JSON.parse(text);
+        expect(body).not.toHaveProperty("exploitSource");
+        expect(body).toMatchObject({ found: true, tried: 3, functionsUsed: ["Coin.mint(address,uint256)"], condition: { template: "funds-leave" } });
+        expect(body.summary).toContain("The exploit code is not returned for a scan by address.");
+        expect(body.summary).not.toContain("is in exploitSource");
+      }
+    } finally {
+      await close();
+      cleanup();
+    }
+  });
+
+  it("answers 422 no-callable-functions when nothing could be scanned, with the partner field and no quota used", async () => {
+    const { service, cleanup } = makeServer({
+      lookup: async () => ({ source: SCENARIO, name: "Coin", compiler: "0.8.24" }),
+      partnerPerDay: 1,
+      search: async () => ({ found: false, tried: 0, durationMs: 1, surface: [], reason: "no state-changing functions Kestrel can call" }),
+    });
+    const { url, close } = await listen(service);
+    try {
+      const get = () => fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "x-partner-key": PARTNER_KEY } });
+      const first = await get();
+      expect(first.status).toBe(422);
+      const body = await first.json();
+      expect(body.kind).toBe("no-callable-functions");
+      expect(body.error).toContain("did not count against the partner quota");
+      expect(body.partner).toMatchObject({ name: "kept", leftToday: 1, perDay: 1 });
+      expect((await get()).status).toBe(422); // still 422, not 429: the one partner scan was given back
+    } finally {
+      await close();
+      cleanup();
+    }
+  });
+
+  it("answers 504 timeout within the deadline when the search runs long, and gives the quota back", async () => {
+    let budgets: number[] = [];
+    const { service, cleanup } = makeServer({
+      lookup: async () => ({ source: SCENARIO, name: "Coin", compiler: "0.8.24" }),
+      perIp: 1,
+      deadlineMs: 2_000,
+      search: async (input) => {
+        budgets.push(input.timeBudgetMs ?? -1);
+        await new Promise((resolve) => setTimeout(resolve, 3_000)); // a candidate that runs past the deadline
+        return { found: false, tried: 1, durationMs: 3_000, surface: [], reason: "no candidate made the condition true" };
+      },
+    });
+    const { url, close } = await listen(service);
+    try {
+      const started = Date.now();
+      // Deadline 2 s, search margin 0.5 s: the search gets at most 1.5 s, and runs 3 s.
+      const response = await fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "cf-connecting-ip": "9.9.9.40" } });
+      expect(response.status).toBe(504);
+      expect(Date.now() - started).toBeLessThan(2_600);
+      expect(await response.json()).toEqual({ error: "time limit reached, nothing charged", kind: "timeout" });
+      expect(budgets[0]).toBeGreaterThan(0);
+      expect(budgets[0]).toBeLessThanOrEqual(1_500);
+      budgets = [];
+      await new Promise((resolve) => setTimeout(resolve, 1_500)); // let the abandoned search finish in the background
+      // The only free scan was given back by the 504, and not taken twice by the background work.
+      const again = await fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "cf-connecting-ip": "9.9.9.40" } });
+      expect(again.status).toBe(504);
+    } finally {
+      await close();
+      cleanup();
+    }
+  }, 20_000);
+
+  it("counts the queue wait against the deadline, and a partner may have its own", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    const { service, cleanup } = makeServer({
+      lookup: async () => ({ source: SCENARIO, name: "Coin", compiler: "0.8.24" }),
+      deadlineMs: 60_000,
+      partnerDeadlineMs: new Map([["kept", 1_200]]),
+      partnerPerDay: 5,
+      search: async () => {
+        calls++;
+        await held; // public scans hold both slots
+        return { found: false, tried: 2, durationMs: 1, surface: [], reason: "no candidate made the condition true" };
+      },
+    });
+    const { url, close } = await listen(service);
+    try {
+      const busy = [1, 2].map((n) => fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "cf-connecting-ip": `9.9.9.5${n}` } }));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const started = Date.now();
+      const partner = await fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "x-partner-key": PARTNER_KEY } });
+      expect(partner.status).toBe(504);
+      expect(Date.now() - started).toBeLessThan(2_000);
+      const body = await partner.json();
+      expect(body).toMatchObject({ kind: "timeout", partner: { name: "kept", leftToday: 5 } });
+      expect(calls).toBe(2); // the partner request never reached the search
+      release();
+      for (const response of await Promise.all(busy)) expect(response.status).toBe(200);
+    } finally {
+      release();
+      await close();
+      cleanup();
+    }
+  }, 20_000);
 
   it("is off (404) when addressScans is not configured", async () => {
     const service = createScanService({

@@ -7,6 +7,17 @@ listed here (and in the app's ARBITER_COMPOSE_HASHES). Check it yourself:
 
 The enclave is stopped when idle; a stopped one does not answer (the app starts it for each task).
 
+## Check that an image was built from this source
+
+From the next arbiter build on, every image carries signed build provenance (Sigstore, signed with
+the identity of the public `arbiter-image` workflow in enclaus/platform). One command checks that an
+image digest was built by that workflow, from which commit and in which run:
+
+    gh attestation verify oci://ghcr.io/enclaus/arbiter@<digest> --owner enclaus
+
+The builds listed below were made before this and have no attestation: match their digest to the
+actions run named in the table instead.
+
 | Date | Compose hash | Image | Signer | Notes |
 |---|---|---|---|---|
 | 2026-12-10 | `3646d9e3038983eb528c93c3066de83b2878bdf0970fa1678c901f5534fcd699` | `ghcr.io/enclaus/arbiter@sha256:7564ee887b2d2acdb96e987168ff9922dcc4a979335f91392d054b87efce882a` (enclaus/platform actions run 48465190469) | `0x1ae6224CFF15994Ed0df927C52e022Ee070Ac254` | Current. Arbiter 0.4.0: deployed-contract (fork) tasks — a requester can seal a check against a live contract by address; the arbiter forks Robinhood Chain at the pinned block and reads the condition tied to the target (target-loses). Fork reads go through an RPC provider (ARBITER_RPC_URL), so a deployed-contract check is not networkless; source tasks are unchanged. Same app, same signer and keys |

@@ -585,11 +585,14 @@ export class EnclausClient {
    * A contract verified across several files is flattened and scanned too (its own import remappings applied);
    * one that cannot be flattened or compiled comes back as could-not-check, never throws. Limits: the contract
    * must be verified (Sourcify or Blockscout); it is not an audit and a clean result is not proof the contract
-   * is safe; the scan runs on Enclaus's server, not in an enclave.
+   * is safe; the scan runs on Enclaus's server, not in an enclave. The service does not return exploit code for a
+   * scan by address, so exploitSource is null (kept for older servers); functionsUsed says what the exploit calls.
+   * Nothing scanned (kind setup-reverted, no-callable-functions, nothing-scanned) and a run past the service's
+   * deadline (kind timeout) come back as could-not-check.
    */
   async scanAddress(address: Address): Promise<
-    | { checked: true; found: boolean; summary: string; exploitSource: string | null; tried: number; contractName: string; compiler: string; reason: string | null }
-    | { checked: false; reason: string; kind: "not-verified" | "multi-file" | "flatten-failed" | "fetch-failed" | "busy" | "quota" | "unscannable" }
+    | { checked: true; found: boolean; summary: string; exploitSource: string | null; functionsUsed: string[]; tried: number; contractName: string; compiler: string; reason: string | null }
+    | { checked: false; reason: string; kind: "not-verified" | "multi-file" | "flatten-failed" | "fetch-failed" | "setup-reverted" | "no-callable-functions" | "nothing-scanned" | "timeout" | "busy" | "quota" | "unscannable" }
   > {
     if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new EnclausError(400, "address must be 0x and 40 hex characters");
     const response = await this.fetchImpl(`${this.scanUrl}/v1/scan-address/${address}`, { headers: { accept: "application/json", ...(this.partnerKey ? { "x-partner-key": this.partnerKey } : {}) } });
@@ -600,6 +603,7 @@ export class EnclausClient {
         found: Boolean(body.found),
         summary: String(body.summary ?? ""),
         exploitSource: (body.exploitSource as string | null) ?? null,
+        functionsUsed: Array.isArray(body.functionsUsed) ? body.functionsUsed.map(String) : [],
         tried: Number(body.tried ?? 0),
         contractName: String(body.contractName ?? "Contract"),
         compiler: String(body.compiler ?? ""),
@@ -607,7 +611,8 @@ export class EnclausClient {
       };
     }
     const reason = String(body.error ?? `the scan API answered ${response.status}`);
-    if (response.status === 422) return { checked: false, reason, kind: (body.kind as "not-verified" | "multi-file" | "flatten-failed" | "fetch-failed") ?? "not-verified" };
+    if (response.status === 422) return { checked: false, reason, kind: (body.kind as "not-verified" | "multi-file" | "flatten-failed" | "fetch-failed" | "setup-reverted" | "no-callable-functions" | "nothing-scanned") ?? "not-verified" };
+    if (response.status === 504) return { checked: false, reason, kind: "timeout" };
     if (response.status === 429) return { checked: false, reason, kind: "quota" };
     if (response.status === 503) return { checked: false, reason, kind: "busy" };
     if (response.status === 400) return { checked: false, reason, kind: "unscannable" };

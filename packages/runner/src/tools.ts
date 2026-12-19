@@ -12,9 +12,24 @@ export interface CommandResult {
   timedOut: boolean;
 }
 
+// Environment variables a Foundry binary needs: where to find programs, the home folder (solc
+// versions live in ~/.svm) and temp folders, plus the Windows equivalents. Nothing else is passed on:
+// the services that run these tools keep secrets in their environment (RPC URLs with keys, API keys),
+// and a child that inherited them could expose them through /proc/self/environ to crafted sources.
+const PASSED_ENV = ["PATH", "Path", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "SystemRoot", "SYSTEMROOT", "windir", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT", "ComSpec"];
+
+/** The minimal environment for forge and anvil (see PASSED_ENV); FOUNDRY_* settings pass too. */
+export function toolEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (value !== undefined && (PASSED_ENV.includes(name) || name.startsWith("FOUNDRY_"))) env[name] = value;
+  }
+  return env as NodeJS.ProcessEnv; // Next.js types make NODE_ENV required; a tool needs none of it
+}
+
 export function runCommand(command: string, args: string[], options: { cwd: string; timeoutMs: number }): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: options.cwd, windowsHide: true });
+    const child = spawn(command, args, { cwd: options.cwd, env: toolEnv(), windowsHide: true });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -78,7 +93,7 @@ export async function startChain(options: ChainOptions): Promise<LocalChain> {
   } else {
     args.push("--timestamp", String(options.timestamp));
   }
-  const child: ChildProcess = spawn("anvil", args, { windowsHide: true, stdio: "ignore" });
+  const child: ChildProcess = spawn("anvil", args, { env: toolEnv(), windowsHide: true, stdio: "ignore" });
   const url = `http://127.0.0.1:${port}`;
   const stop = () =>
     new Promise<void>((resolve) => {

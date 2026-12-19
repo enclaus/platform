@@ -1,8 +1,10 @@
 // Open contest upkeep, run by the scheduled handler every 5 minutes (docs/plan-open-contest.md):
 //
 //   1. expire   an open contest past its deadline ends with no winner ("expired"; no money was locked)
-//   2. unstick  a contest left in "checking" by a submission that died mid-check (the request timed
-//               out before anything was recorded) goes back to "open"; a recorded win is finished
+//   2. unstick  a contest left in "checking" by a submission that died mid-check: a recorded verdict
+//               is finished; if the arbiter was asked but its answer was lost, it is asked again for
+//               the same attempt (lib/contest-check.ts), so a signed win is never dropped; only a
+//               check that never reached the arbiter, or one it refused, goes back to "open"
 //   3. lock     a "won" contest: the starter wallet (STARTER_REQUESTER_KEY) creates a Bull agreement that
 //               pays the winner the bounty, 24 h expiry, committed to the contest's terms -> "paying"
 //   4. release  a "paying" contest: the arbiter re-reads the lock, checks the payee is the wallet its
@@ -16,14 +18,18 @@ import { type Address, type Hex, createPublicClient, createWalletClient, defineC
 import { privateKeyToAccount } from "viem/accounts";
 import { USDG, USDG_DECIMALS, createdAgreementFromReceipt, prepareAgreement, verifyCreatedAgreement } from "@enclaus/escrow";
 import { type Db, type TaskRow, applyEvent } from "./db";
-import { type Env, currentAttestation } from "./enclave";
+import { type Env, currentAttestation, wakeArbiter } from "./enclave";
 import { settleTask } from "./settle";
+import { type CheckOutcome, type PendingCheck, RECHECK_TIMEOUT_MS, askArbiter, clearPendingCheck, readPendingCheck, recordContestVerdict, savePendingCheck } from "./contest-check";
+import { recordTaskEvent } from "./participants";
 
 const MAX_FEE_WEI = 10n ** 15n;
 /** The winner's agreement only has to live until the arbiter releases it, usually minutes. */
 const PAYOUT_EXPIRY_HOURS = 24;
 /** A check that has not recorded anything after this long died with its request. */
 const STUCK_CHECK_SECONDS = 15 * 60;
+/** Re-checks (one per 5-minute run) that an awake arbiter may leave unanswered before the contest reopens. */
+const MAX_RECHECKS = 3;
 
 async function state(db: Db, key: string): Promise<string | null> {
   return (await db.prepare("SELECT value FROM arbiter_state WHERE key = ?").bind(key).first<{ value: string }>())?.value ?? null;
@@ -40,8 +46,11 @@ export function expiredContests(rows: Pick<TaskRow, "id" | "kind" | "state" | "c
   return rows.filter((row) => row.kind === "contest" && row.state === "open" && row.created_at + row.deadline_hours * 3600 <= nowSec).map((row) => row.id);
 }
 
-/** Steps 1 and 2: no keys, no chain. */
-export async function tidyContests(db: Db, nowSec = Math.floor(Date.now() / 1000)): Promise<string[]> {
+/** Asks the arbiter again for a kept attempt; "asleep" when the enclave is not up yet (no try is counted). */
+export type Recheck = (task: TaskRow, pending: PendingCheck) => Promise<CheckOutcome | "asleep">;
+
+/** Steps 1 and 2: no keys, no chain. `recheck` reaches the arbiter (the cron's, or a test double). */
+export async function tidyContests(db: Db, nowSec = Math.floor(Date.now() / 1000), recheck?: Recheck): Promise<string[]> {
   const notes: string[] = [];
   const open = (await db.prepare("SELECT id, kind, state, created_at, deadline_hours FROM tasks WHERE kind = 'contest' AND state = 'open'").all<TaskRow>()).results;
   for (const id of expiredContests(open, nowSec)) {
@@ -57,21 +66,70 @@ export async function tidyContests(db: Db, nowSec = Math.floor(Date.now() / 1000
       .prepare("SELECT worker, outcome FROM attempts WHERE task_id = ? AND attempt = ?")
       .bind(task.id, task.attempts_used)
       .first<{ worker: string; outcome: string | null }>();
-    if (recorded?.outcome === "condition-true") {
-      // The win was recorded but the request stopped before the state changed: finish it.
-      await applyEvent(db, task.id, "win", { worker: recorded.worker, winning_attempt: task.attempts_used, won_at: nowSec });
-      notes.push(`${task.id} win recorded late`);
-    } else {
-      await applyEvent(db, task.id, "conditionFalse");
-      notes.push(`${task.id} reopened after a stuck check`);
+    if (recorded) {
+      // The verdict was recorded but the request stopped before the state changed: finish it.
+      if (recorded.outcome === "condition-true") {
+        await applyEvent(db, task.id, "win", { worker: recorded.worker, winning_attempt: task.attempts_used, won_at: nowSec });
+        notes.push(`${task.id} win recorded late`);
+      } else {
+        await applyEvent(db, task.id, "conditionFalse");
+        notes.push(`${task.id} reopened after a stuck check`);
+      }
+      await clearPendingCheck(db, task.id);
+      continue;
     }
+
+    const pending = await readPendingCheck(db, task.id);
+    if (!pending || pending.attempt !== task.attempts_used) {
+      // Stopped before the arbiter was asked (nothing kept): nobody can have won, reopen.
+      await applyEvent(db, task.id, "conditionFalse");
+      await clearPendingCheck(db, task.id);
+      notes.push(`${task.id} reopened after a stuck check`);
+      continue;
+    }
+    // The arbiter was asked but its answer never arrived; it may have signed a win. Ask again.
+    if (!recheck) {
+      notes.push(`${task.id} check kept for a re-check`);
+      continue;
+    }
+    notes.push(await recoverCheck(db, task, pending, recheck, nowSec));
   }
   return notes;
 }
 
+/** Asks the arbiter again for a contest attempt whose answer was lost; one note for the cron log. */
+async function recoverCheck(db: Db, task: TaskRow, pending: PendingCheck, recheck: Recheck, nowSec: number): Promise<string> {
+  const outcome = await recheck(task, pending).catch((error: Error): CheckOutcome => ({ kind: "no-answer", reason: error.message.split("\n")[0].slice(0, 120) }));
+  if (outcome === "asleep") return `${task.id} check kept; waiting for the arbiter to start`;
+  if (outcome.kind === "verdict") {
+    await recordContestVerdict(db, task.id, pending, outcome, nowSec);
+    return outcome.verdict.outcome === "condition-true" ? `${task.id} win recovered for ${pending.worker} (attempt ${pending.attempt})` : `${task.id} re-checked: ${outcome.verdict.outcome}, reopened`;
+  }
+  if (outcome.kind === "no-answer" && pending.tries + 1 < MAX_RECHECKS) {
+    await savePendingCheck(db, task.id, { ...pending, tries: pending.tries + 1 });
+    return `${task.id} re-check got no answer (${outcome.reason}); try ${pending.tries + 1} of ${MAX_RECHECKS}`;
+  }
+  // The arbiter turned the attempt down, or stayed awake without answering MAX_RECHECKS times:
+  // give the contest back. When it gave no answer it may still hold a signed win, so leave an alert.
+  const why = outcome.kind === "refused" ? outcome.message : `no answer after ${MAX_RECHECKS} re-checks (${outcome.reason})`;
+  await applyEvent(db, task.id, "conditionFalse");
+  await clearPendingCheck(db, task.id);
+  await recordTaskEvent(db, { taskId: task.id, wallet: pending.worker, kind: "submit-failed", attempt: pending.attempt, detail: why }, nowSec);
+  if (outcome.kind === "no-answer") await setState(db, `contest-lost-check:${task.id}`, `${pending.attempt}|${pending.worker}`);
+  return `${task.id} reopened: ${why}`;
+}
+
 /** Steps 3 and 4. Needs STARTER_REQUESTER_KEY and CHAIN_RPC_URL; contests are posted only by that wallet. */
 export async function payContests(env: Env, db: Db): Promise<string> {
-  const notes = await tidyContests(db);
+  const recheck: Recheck = async (task, pending) => {
+    // Not up, or its attestation cannot be read or verified right now: keep the attempt without
+    // counting a try (nobody can submit while the arbiter is down anyway).
+    if (!(await wakeArbiter(env, db).catch(() => false))) return "asleep";
+    const arbiter = await currentAttestation(env, db).catch(() => null);
+    if (!arbiter) return "asleep";
+    return askArbiter(env, db, task, arbiter, pending, RECHECK_TIMEOUT_MS);
+  };
+  const notes = await tidyContests(db, Math.floor(Date.now() / 1000), recheck);
   const key = typeof env.STARTER_REQUESTER_KEY === "string" ? env.STARTER_REQUESTER_KEY.trim() : "";
   const rpc = typeof env.CHAIN_RPC_URL === "string" ? env.CHAIN_RPC_URL : "";
   if (!/^0x[0-9a-fA-F]{64}$/.test(key) || !rpc) return [...notes, "payout not configured"].join("; ");

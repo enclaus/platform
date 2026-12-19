@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Abi, Hex } from "viem";
 import { runCommand } from "./tools.ts";
+import { type CheckedTree, SourcePathError, checkSingleSource, checkSourceTree } from "./source-paths.ts";
 
 export interface Artifact {
   abi: Abi;
@@ -46,6 +47,20 @@ allow_paths = ["${OZ}"]
  */
 export async function compile(targetSource: string | undefined, exploitSource: string, timeoutMs = 180_000): Promise<CompileResult> {
   const workdir = await mkdtemp(path.join(tmpdir(), "enclaus-check-"));
+  // Imports must stay inside the project: an absolute or escaping import would compile a file from
+  // elsewhere on the machine (source-paths.ts).
+  try {
+    if (targetSource !== undefined) checkSingleSource(targetSource, "Target.sol");
+  } catch (error) {
+    if (error instanceof SourcePathError) return { ok: false, reason: "target", message: error.message, workdir };
+    throw error;
+  }
+  try {
+    checkSingleSource(exploitSource, "Exploit.sol");
+  } catch (error) {
+    if (error instanceof SourcePathError) return { ok: false, reason: "exploit", message: error.message, workdir };
+    throw error;
+  }
   await mkdir(path.join(workdir, "src"));
   await writeFile(path.join(workdir, "foundry.toml"), FOUNDRY_TOML);
   if (targetSource !== undefined) await writeFile(path.join(workdir, "src", "Target.sol"), targetSource);
@@ -92,18 +107,32 @@ export type FlattenResult =
  */
 export async function flattenSources(files: Record<string, string>, mainPath: string, remappings: string[] = [], timeoutMs = 120_000): Promise<FlattenResult> {
   const workdir = await mkdtemp(path.join(tmpdir(), "enclaus-flatten-"));
-  // Files are written at their own verified paths from the workdir root, and the project's own
-  // remappings (from the verification, e.g. @uniswap/v4-core/=...) are applied, so imports resolve the
-  // same way they did when the contract was verified. Flatten does not compile, so optimizer/viaIR/evm
-  // settings do not matter here; a contract that then needs them to compile is reported upstream.
-  const toml = `[profile.default]\nsrc = "."\nout = "out"\nlibs = []\noptimizer = false\nauto_detect_solc = true\nauto_detect_remappings = false\nallow_paths = ["."]\n${remappings.length ? `remappings = [${remappings.map((r) => JSON.stringify(r)).join(", ")}]\n` : ""}`;
-  await writeFile(path.join(workdir, "foundry.toml"), toml);
-  for (const [rel, content] of Object.entries(files)) {
+  // The tree comes from a public verification record, so its paths, remappings and imports are
+  // attacker-controlled: checked before anything is written (source-paths.ts).
+  let tree: CheckedTree;
+  try {
+    tree = checkSourceTree(files, mainPath, remappings);
+  } catch (error) {
+    if (error instanceof SourcePathError) return { ok: false, message: `refused: ${error.message}`, workdir };
+    throw error;
+  }
+  // Files are written at their own verified paths, with the project root nested `tree.root` deep in
+  // the workdir so trees that name files above their root (../../lib/...) still land inside it. The
+  // project's own remappings (from the verification, e.g. @uniswap/v4-core/=...) are applied, so imports
+  // resolve the same way they did when the contract was verified. Flatten does not compile, so
+  // optimizer/viaIR/evm settings do not matter here; a contract that then needs them is reported upstream.
+  const root = path.join(workdir, tree.root);
+  await mkdir(root, { recursive: true });
+  const toml = `[profile.default]\nsrc = "."\nout = "out"\nlibs = []\noptimizer = false\nauto_detect_solc = true\nauto_detect_remappings = false\nallow_paths = [${JSON.stringify(workdir)}]\n${tree.remappings.length ? `remappings = [${tree.remappings.map((r) => JSON.stringify(r)).join(", ")}]\n` : ""}`;
+  await writeFile(path.join(root, "foundry.toml"), toml);
+  for (const [rel, content] of Object.entries(tree.files)) {
     const full = path.join(workdir, rel);
+    // Second line of defense after checkSourceTree: the resolved path must be inside the workdir.
+    if (!full.startsWith(workdir + path.sep)) return { ok: false, message: `refused: file path ${rel} points outside the project`, workdir };
     await mkdir(path.dirname(full), { recursive: true });
     await writeFile(full, content);
   }
-  const result = await runCommand("forge", ["flatten", mainPath, "--root", workdir], { cwd: workdir, timeoutMs });
+  const result = await runCommand("forge", ["flatten", path.join(workdir, tree.mainPath), "--root", root], { cwd: root, timeoutMs });
   if (result.timedOut) return { ok: false, message: "forge flatten timed out", workdir };
   if (result.code !== 0 || result.stdout.trim().length === 0) return { ok: false, message: trimOutput(`${result.stdout}\n${result.stderr}`) || "forge flatten produced no output", workdir };
   return { ok: true, source: result.stdout, workdir };

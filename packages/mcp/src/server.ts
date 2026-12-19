@@ -23,7 +23,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, type Measure, PILOT_MAX_BOUNTY_USDG, v4PositionLiquiditySlot } from "@enclaus/sdk";
 
-const VERSION = "0.11.0";
+const VERSION = "0.12.0";
 
 /** The caveats every scan-by-address verdict must carry. */
 const SCAN_LIMITS = [
@@ -155,7 +155,7 @@ server.registerTool(
       exploitFound: scan.found,
       summary: scan.summary,
       candidatesTried: scan.tried,
-      exploit: scan.found ? scan.exploitSource : null,
+      exploitCalls: scan.found ? scan.functionsUsed : [], // the exploit code itself is not returned for a scan by address
       reason: scan.reason,
       limits: SCAN_LIMITS,
     };
@@ -198,7 +198,7 @@ server.registerTool(
       spenderContract: scan.checked ? scan.contractName : null,
       summary: scan.checked ? scan.summary : `Could not check the spender ${spender}: ${scan.reason}`,
       candidatesTried: scan.checked ? scan.tried : 0,
-      exploit: scan.checked && scan.found ? scan.exploitSource : null,
+      exploitCalls: scan.checked && scan.found ? scan.functionsUsed : [],
       reason: scan.reason,
       limits: SCAN_LIMITS,
     };
@@ -242,7 +242,7 @@ server.registerTool(
       implementationContract: scan.checked ? scan.contractName : null,
       summary: scan.checked ? scan.summary : `Could not check the implementation ${r.implementation}: ${scan.reason}`,
       candidatesTried: scan.checked ? scan.tried : 0,
-      exploit: scan.checked && scan.found ? scan.exploitSource : null,
+      exploitCalls: scan.checked && scan.found ? scan.functionsUsed : [],
       reason: scan.reason,
       limits: SCAN_LIMITS,
     };

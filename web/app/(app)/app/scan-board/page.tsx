@@ -61,7 +61,7 @@ export default function ScanBoardPage() {
         <li>It does not say a contract is safe. Kestrel tries a fixed set of attacks; other bugs, and other ways to break a contract, may exist.</li>
         <li>Each scan ran on a fresh local copy that Kestrel set up itself, not on the live contract or its real state, balances or owners.</li>
         <li>Contracts where an attack worked are masked: no name, no full address. Details go to the contract owner first.</li>
-        <li>Only contracts verified on Sourcify as one file of their own (OpenZeppelin imports are fine) could be scanned. Contracts behind a proxy, or that need special constructor values, often cannot be set up.</li>
+        <li>Only verified contracts could be scanned. Week 1 read only a contract kept to one file of its own (its OpenZeppelin imports aside); from week 2 a contract verified across several files is flattened and scanned too. One behind a proxy, or that needs special constructor values or viaIR, still comes back could-not-check.</li>
         <li>Each week is a snapshot of the newest verified contracts at that time. Contracts verified since are not on it yet.</li>
       </ul>
       <p className="scan-board-cta"><Link className="button button--blue chamfer" href="/app/scan">Scan a contract</Link></p>

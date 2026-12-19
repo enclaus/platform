@@ -42,7 +42,7 @@
 .docs__body h3 { margin: var(--space-6) 0 var(--space-2); font: 700 14px/1.4 var(--font-mono); letter-spacing: 0.02em; color: #8ab8ee; scroll-margin-top: var(--space-5); }   /* no capitals: endpoint paths are case sensitive */
 .docs__body p, .docs__body li { text-wrap: pretty; }
 .docs__body strong { color: var(--cream); font-weight: 600; }
-.docs__body a { color: #8ab8ee; text-underline-offset: 3px; }
+.docs__body a { color: #8ab8ee; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .docs__body ul, .docs__body ol { padding-left: var(--space-5); }
 .docs__body li + li { margin-top: 6px; }
 .docs__body code { padding: 1px 5px; background: var(--panel); border: 1px solid var(--hairline-soft); font: 400 0.86em/1.4 var(--font-mono); color: var(--cream); word-break: break-word; }
@@ -71,10 +71,44 @@
   .docs__toc { display: none; }
 }
 @media (max-width: 760px) {
-  .docs { grid-template-columns: 1fr; gap: var(--space-6); padding-top: var(--space-6); }
+  .docs { grid-template-columns: minmax(0, 1fr); gap: var(--space-6); padding-top: var(--space-6); }
   .docs__nav { position: static; }
   .docs__nav ul { display: flex; flex-wrap: wrap; gap: 4px; }
   .docs__nav a { border: 1px solid var(--hairline-soft); padding: 6px 10px; }
   .docs__nav a[aria-current="page"] { border-color: var(--blue); }
   .pager { grid-template-columns: 1fr; }
+  /* A wide table scrolls on its own instead of pushing the page past the screen. */
+  .docs__body table { display: block; overflow-x: auto; }
+}
+
+/* Live numbers block on the verify page (components/LiveMetrics.tsx) */
+.docs-live-metrics { border: 1px solid var(--hairline-soft); margin-bottom: var(--space-6); background: var(--panel); }
+.docs-live-metrics-head { display: flex; justify-content: space-between; align-items: baseline; padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--hairline-soft); font: 400 11px/1.2 var(--font-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.docs-live-metrics-head a { color: var(--blue); text-decoration: none; }
+.docs-live-metrics-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.docs-live-metric { padding: var(--space-4) var(--space-5); border-right: 1px solid var(--hairline-soft); border-bottom: 1px solid var(--hairline-soft); min-width: 0; }
+.docs-live-metric:nth-child(3n) { border-right: 0; }
+.docs-live-metric b { display: block; font: 700 24px/1 var(--font-display); color: var(--cream); font-variant-numeric: tabular-nums; }
+.docs-live-metric span { display: block; margin-top: var(--space-2); font: 400 11px/1.2 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.docs-live-metrics-foot { margin: 0; padding: var(--space-4) var(--space-5); font-size: 13px; color: var(--muted); }
+.docs-live-metrics-fallback { font-size: 14px; color: var(--muted); }
+@media (max-width: 560px) {
+  .docs-live-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .docs-live-metric:nth-child(3n) { border-right: 1px solid var(--hairline-soft); }
+  .docs-live-metric:nth-child(2n) { border-right: 0; }
+}
+
+/* DocsPage wraps the generated html in a div; display: contents keeps nav, article and toc as items of
+   the .docs grid. A page with a top slot (the verify page's live numbers) gets a second row: the slot
+   sits above the article, while the page list and "On this page" span both rows. */
+.docs__generated { display: contents; }
+.docs:has(> .docs-live-metrics) > .docs-live-metrics { grid-column: 2; grid-row: 1; margin-bottom: 0; }
+.docs:has(> .docs-live-metrics) .docs__nav { grid-column: 1; grid-row: 1 / span 2; }
+.docs:has(> .docs-live-metrics) .docs__article { grid-column: 2; grid-row: 2; }
+.docs:has(> .docs-live-metrics) .docs__toc { grid-column: 3; grid-row: 1 / span 2; }
+@media (max-width: 760px) {
+  .docs:has(> .docs-live-metrics) > .docs-live-metrics,
+  .docs:has(> .docs-live-metrics) .docs__nav,
+  .docs:has(> .docs-live-metrics) .docs__article { grid-column: 1; grid-row: auto; }
+  .docs:has(> .docs-live-metrics) .docs__nav { order: -1; }
 }

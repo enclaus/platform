@@ -75,6 +75,13 @@ export async function findProblems(env: Env, db: Db, options: { hourly: boolean;
   for (const row of short.results) {
     found.push({ key: `contest-short-${row.key.slice(14)}`, message: `Contest ${row.key.slice(14)} has a winner, but the starter wallet holds less than ${row.value} USDG. Top it up; the payout runs on its own after that.` });
   }
+  // A check whose answer was lost and that the arbiter never answered again (lib/contest-check.ts):
+  // the contest reopened, but the arbiter may hold a signed win for that attempt.
+  const lost = await db.prepare("SELECT key, value FROM arbiter_state WHERE key LIKE 'contest-lost-check:%'").all<{ key: string; value: string }>();
+  for (const row of lost.results) {
+    const [attempt, wallet] = row.value.split("|");
+    found.push({ key: `contest-lost-check-${row.key.slice(19)}`, message: `Contest ${row.key.slice(19)} reopened after attempt ${attempt} (wallet ${wallet}) got no answer from the arbiter on re-check. The arbiter may hold a signed win for it: check by hand, then delete arbiter_state key ${row.key}.` });
+  }
   const unpaid = await db
     .prepare("SELECT id FROM tasks WHERE kind = 'contest' AND state IN ('won', 'paying') AND won_at < ? ORDER BY won_at LIMIT 5")
     .bind(nowSec - 1800)

@@ -15,7 +15,7 @@
 
 import { type ArbiterAttestationDoc, AttestationError, type AttestationResult, type QuoteCheck, verifyArbiterAttestation } from "@enclaus/core";
 
-export const PUBLISHED_URL = "https://raw.githubusercontent.com/enclaus/platform/main/arbiter/phala/PUBLISHED.md";
+export const PUBLISHED_URL = "https://raw.githubusercontent.com/enclaus/platform/main/arbiter/enclave/PUBLISHED.md";
 export const PCCS_URL = "https://pccs.phala.network";
 
 /** Something the check needs could not be fetched. Not evidence against the attestation. */

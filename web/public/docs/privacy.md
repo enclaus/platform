@@ -21,7 +21,7 @@ Privacy in Enclaus means a short, checkable list of who can read each thing. It 
 Everything private travels as a **sealed box**: data encrypted so that one key can open it.
 
 - **Format v2 (new boxes, since 2026-12-04): hybrid post-quantum.** Each box runs X-Wing (ML-KEM-768 + X25519) against the recipient's public key. The shared secret goes through HKDF-SHA256 to an AES-256-GCM key. Opening the box needs both ML-KEM-768 and X25519 broken, so a box copied today stays shut even if a large quantum computer later breaks X25519.
-- **Format v1 (older boxes):** a new throwaway X25519 key pair per box, its shared secret through HKDF-SHA256 to an AES-256-GCM key. v1 boxes still open, and clients fall back to v1 only when the arbiter offers no v2 key.
+- **Format v1 (older boxes):** a new throwaway X25519 key pair per box, its shared secret through HKDF-SHA256 to an AES-256-GCM key. v1 boxes stored before 2026-12-15 still open, but new tasks, requests and exploits must use format v2 since then.
 - The box records which key it is for, but not who you are.
 - Each box is bound to a **context** that names what it is for: `task-terms:<task id>`, `exploit:<task id>:<attempt>` or `verdict:<task id>:<attempt>`. A box cannot be passed off as a different one: opening it under another context fails.
 

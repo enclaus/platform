@@ -36,6 +36,7 @@ scan-api/.data/
 # Phala Cloud API token (read at deploy time, never committed)
 .phala-api-key
 # Secrets for the enclave arbiter deploy (never committed)
+arbiter/enclave/.enclave.env
 arbiter/phala/.enclave.env
 
 # Telegram bot token for alerts (never committed)
@@ -58,6 +59,9 @@ web/.vendor-dev/
 .sigil-kept-claim-key
 .kept-partner-key
 .omen-partner-key
+.auspex-partner-key
 
 # Claude Code session worktrees
 .claude/worktrees/
+
+.tensorgrid-partner-key

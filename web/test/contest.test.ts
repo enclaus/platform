@@ -6,6 +6,7 @@ import { type TaskTerms, commitmentOfTerms } from "@enclaus/core";
 import { contestTermsJson } from "../lib/contest.ts";
 import { type Db, applyEvent, createTask, getTask } from "../lib/db.ts";
 import { expiredContests, tidyContests } from "../lib/contest-payout.ts";
+import { type CheckOutcome, type PendingCheck, readPendingCheck, savePendingCheck } from "../lib/contest-check.ts";
 import { LIMITS, LimitError, checkContestSubmitLimits } from "../lib/limits.ts";
 import { migratedDatabase } from "./migrated-db.ts";
 
@@ -125,5 +126,105 @@ describe("contest upkeep (cron)", () => {
     sqlite.prepare("INSERT INTO attempts (task_id, attempt, worker, outcome, created_at) VALUES (?, 2, ?, 'condition-true', 1)").run(id, "0x2222222222222222222222222222222222222222");
     expect(await tidyContests(db, now)).toEqual([`${id} win recorded late`]);
     expect((await getTask(db, id))!).toMatchObject({ state: "won", worker: "0x2222222222222222222222222222222222222222", winning_attempt: 2 });
+  });
+});
+
+// The arbiter signed a verdict but its answer never reached the app (fetch timeout, request died):
+// the attempt was kept (lib/contest-check.ts) and the cron asks the arbiter again instead of reopening.
+describe("contest check recovery (cron)", () => {
+  let sqlite: DatabaseSync;
+  let db: Db;
+  let now: number;
+  const id = "00000000000000c1";
+  const worker = "0x2222222222222222222222222222222222222222" as const;
+  const box = (fill: string) => ({ v: 1 as const, alg: "X25519-HKDF-SHA256-AES256GCM" as const, epk: fill.repeat(64), to: fill.repeat(64), nonce: fill.repeat(24), ct: fill.repeat(40) });
+  const pending: PendingCheck = { attempt: 1, worker, exploit: box("e") as never, exploitId: "e".repeat(64), tries: 0 };
+  const signed = (outcome: "condition-true" | "condition-false"): CheckOutcome => ({
+    kind: "verdict",
+    verdict: { taskId: id, attempt: 1, outcome, worker } as never,
+    verdictJson: { taskId: id, attempt: 1, outcome, worker },
+    signature: "0xsig",
+    details: { id: "d".repeat(64), box: box("d") as never },
+  });
+
+  beforeEach(async () => {
+    sqlite = migratedDatabase();
+    db = d1(sqlite);
+    await createTask(db, { id, requester: "0x1111111111111111111111111111111111111111", kind: "contest", bountyUsdg: "2", maxAttempts: 1, commitment: `0x${"ab".repeat(32)}`, publicSummary: "contest", deadlineHours: 72 });
+    await applyEvent(db, id, "publish");
+    // A submission reserved attempt 1, kept the exploit, then lost the arbiter's answer.
+    await applyEvent(db, id, "submit");
+    await savePendingCheck(db, id, pending);
+    sqlite.exec(`UPDATE tasks SET updated_at = 0 WHERE id = '${id}'`);
+    now = (await getTask(db, id))!.created_at + 3600;
+  });
+  const stateRow = (key: string) => sqlite.prepare("SELECT value FROM arbiter_state WHERE key = ?").get(key) as { value: string } | undefined;
+
+  it("records a win the arbiter signed for the kept attempt, for the wallet that sent it", async () => {
+    const asked: number[] = [];
+    const notes = await tidyContests(db, now, async (_task, kept) => (asked.push(kept.attempt), signed("condition-true")));
+    expect(asked).toEqual([1]);
+    expect(notes).toEqual([`${id} win recovered for ${worker} (attempt 1)`]);
+    expect((await getTask(db, id))!).toMatchObject({ state: "won", worker, winning_attempt: 1 });
+    expect(sqlite.prepare("SELECT outcome, signature FROM attempts WHERE task_id = ? AND attempt = 1").get(id)).toEqual({ outcome: "condition-true", signature: "0xsig" });
+    expect((sqlite.prepare("SELECT kind FROM boxes WHERE task_id = ? ORDER BY kind").all(id) as { kind: string }[]).map((row) => row.kind)).toEqual(["exploit", "verdict-details"]);
+    expect(await readPendingCheck(db, id)).toBeNull();
+  });
+
+  it("records a miss and reopens the contest", async () => {
+    expect(await tidyContests(db, now, async () => signed("condition-false"))).toEqual([`${id} re-checked: condition-false, reopened`]);
+    expect((await getTask(db, id))!).toMatchObject({ state: "open", attempts_used: 1 });
+    expect(await readPendingCheck(db, id)).toBeNull();
+  });
+
+  it("finishes even when the first try stored the exploit box before it stopped", async () => {
+    sqlite.prepare("INSERT INTO boxes (id, task_id, kind, attempt, recipient, body, created_at) VALUES (?, ?, 'exploit', 1, ?, '{}', 1)").run(pending.exploitId, id, "e".repeat(64));
+    expect(await tidyContests(db, now, async () => signed("condition-true"))).toEqual([`${id} win recovered for ${worker} (attempt 1)`]);
+  });
+
+  it("keeps the contest closed while the arbiter is starting, without counting a try", async () => {
+    expect(await tidyContests(db, now, async () => "asleep")).toEqual([`${id} check kept; waiting for the arbiter to start`]);
+    expect((await getTask(db, id))!.state).toBe("checking");
+    expect((await readPendingCheck(db, id))!.tries).toBe(0);
+  });
+
+  it("keeps the attempt when no arbiter is reachable from the caller (no recheck given)", async () => {
+    expect(await tidyContests(db, now)).toEqual([`${id} check kept for a re-check`]);
+    expect((await getTask(db, id))!.state).toBe("checking");
+  });
+
+  it("reopens after 3 unanswered re-checks and leaves an alert that a signed win may exist", async () => {
+    const silent = async (): Promise<CheckOutcome> => ({ kind: "no-answer", reason: "the arbiter did not answer in time" });
+    expect(await tidyContests(db, now, silent)).toEqual([`${id} re-check got no answer (the arbiter did not answer in time); try 1 of 3`]);
+    expect(await tidyContests(db, now, silent)).toEqual([`${id} re-check got no answer (the arbiter did not answer in time); try 2 of 3`]);
+    expect((await getTask(db, id))!.state).toBe("checking");
+    expect(await tidyContests(db, now, silent)).toEqual([`${id} reopened: no answer after 3 re-checks (the arbiter did not answer in time)`]);
+    expect((await getTask(db, id))!.state).toBe("open");
+    expect(stateRow(`contest-lost-check:${id}`)).toEqual({ value: `1|${worker}` });
+    expect(sqlite.prepare("SELECT kind, attempt FROM task_events WHERE task_id = ?").get(id)).toEqual({ kind: "submit-failed", attempt: 1 });
+  });
+
+  it("counts a re-check that throws as one without an answer", async () => {
+    expect(await tidyContests(db, now, async () => { throw new Error("network down"); })).toEqual([`${id} re-check got no answer (network down); try 1 of 3`]);
+  });
+
+  it("reopens at once when the arbiter refuses the attempt, with no alert", async () => {
+    const refused = async (): Promise<CheckOutcome> => ({ kind: "refused", status: 400, message: "the arbiter refused the submission: cannot open a box" });
+    expect(await tidyContests(db, now, refused)).toEqual([`${id} reopened: the arbiter refused the submission: cannot open a box`]);
+    expect((await getTask(db, id))!.state).toBe("open");
+    expect(stateRow(`contest-lost-check:${id}`)).toBeUndefined();
+  });
+
+  it("ignores a kept check for another attempt and reopens", async () => {
+    await savePendingCheck(db, id, { ...pending, attempt: 7 });
+    let asked = false;
+    expect(await tidyContests(db, now, async () => ((asked = true), signed("condition-true")))).toEqual([`${id} reopened after a stuck check`]);
+    expect(asked).toBe(false);
+    expect(await readPendingCheck(db, id)).toBeNull();
+  });
+
+  it("leaves a check alone until it has been stuck for 15 minutes", async () => {
+    sqlite.exec(`UPDATE tasks SET updated_at = ${now - 60} WHERE id = '${id}'`);
+    expect(await tidyContests(db, now, async () => signed("condition-true"))).toEqual([]);
   });
 });

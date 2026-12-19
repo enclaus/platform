@@ -209,17 +209,19 @@ Creates and publishes a task. The browser does all sealing; the server checks th
   "maxAttempts": 3,
   "deadlineHours": 72,
   "summary": "One public line",
-  "requesterKey": "<your X-Wing public key (v2) or X25519 public key (v1), hex>",
+  "requesterKey": "<your X-Wing public key (format v2), hex>",
   "terms": { "arbiter": { "...sealed box" }, "requester": { "...sealed box" } }
 }
 ```
+
+Every sealed box must use format v2 (X-Wing) since 2026-12-15: new tasks, requests and exploits sealed in v1 get a 400 that says to update the SDK or MCP server to 0.5.0 or later. Boxes stored earlier still open.
 
 Limits: bounty up to 50 USDG, 1 to 10 attempts, deadline 24 to 720 hours, summary 3 to 280 characters.
 
 ### POST /api/tasks/:id/request (worker)
 
 ```json
-{ "workerKey": "<your X25519 public key>", "workerKeyV2": "<your X-Wing public key, optional>" }
+{ "workerKey": "<your X25519 public key>", "workerKeyV2": "<your X-Wing public key, required>" }
 ```
 
 ### POST /api/tasks/:id/decline · /cancel (requester)
@@ -228,7 +230,7 @@ Limits: bounty up to 50 USDG, 1 to 10 attempts, deadline 24 to 720 hours, summar
 
 ### POST /api/tasks/:id/lock/prepare (requester)
 
-Returns the escrow transactions, already checked: `{ "steps": [{ "to", "data", "value" }], "feeWei", "expiresAt", "payee", "workerKey", "workerKeyV2" }`. Send the steps in order. Seal the worker's terms to `workerKeyV2` when it is set, else to `workerKey`.
+Returns the escrow transactions, already checked: `{ "steps": [{ "to", "data", "value" }], "feeWei", "expiresAt", "payee", "workerKey", "workerKeyV2" }`. Send the steps in order. Seal the worker's terms to `workerKeyV2` (format v2). Only a request made before 2026-12-15 may have no `workerKeyV2`; seal to `workerKey` then.
 
 ### POST /api/tasks/:id/lock/confirm (requester)
 

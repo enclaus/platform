@@ -1,0 +1,40 @@
+{
+  "name": "@enclaus/mortise-check",
+  "version": "0.1.0",
+  "description": "Unofficial, opt-in check of the contracts a Mortise call adapter would list, run before the adapter is created. Calls Enclaus's free scan by address (a third-party service).",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "test": "node --test test/index.test.ts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "viem": "2.58.8"
+  },
+  "keywords": [
+    "mortise",
+    "robinhood-chain",
+    "ai-agents",
+    "security"
+  ],
+  "homepage": "https://enclaus.dev"
+}

@@ -18,6 +18,7 @@ import {
   refundTx,
   releaseTx,
   verifyBullAgreement,
+  verifyAgreementCall,
   verifyCreatedAgreement,
   verifyRefund,
 } from "../src/index.ts";
@@ -184,5 +185,50 @@ describe("Bull's earlier agreement contract", () => {
     expect(releaseTx(7n).to).toBe(BULL.agreement);
     expect(BULL_AGREEMENTS).toContain(OLD);
     expect(() => refundTx(7n, "0x00000000000000000000000000000000000000aa")).toThrow(/not a Bull agreement contract/);
+  });
+});
+
+// Security triage 2026-12-18: the event has no condition or expiry, so the call itself is checked.
+describe("verifyAgreementCall", () => {
+  const arbiter = request.arbiter;
+  const createParams = (over: Record<string, unknown> = {}) => ({
+    payee: request.payee,
+    asset: USDG,
+    amount: 50_000_000n,
+    expiry: 1_800_000_000n,
+    termsHash: expectedTermsHash(request.commitment),
+    conditions: [{ kind: 1, target: arbiter, data: "0x" as Hex, value: 0n }],
+    ...over,
+  });
+  const call = (over: Record<string, unknown> = {}) => ({
+    to: BULL.agreement as Address,
+    input: encodeFunctionData({ abi: AGREEMENT_ABI, functionName: "createAgreement", args: [createParams(over) as never, quote] }),
+  });
+  const event = { id: 23n, payer: request.payer, payee: request.payee, asset: USDG, amount: 50_000_000n, expiry: 1_800_000_000n, termsHash: expectedTermsHash(request.commitment), contract: BULL.agreement as Address };
+  const expected = { arbiter, minExpiry: 1_800_000_000n - 60n };
+
+  it("accepts a direct createAgreement with one attest-by-our-arbiter condition and a long enough expiry", () => {
+    expect(() => verifyAgreementCall(call(), event, expected)).not.toThrow();
+  });
+
+  it("refuses another attester, extra conditions or another condition kind", () => {
+    const other = "0x9999999999999999999999999999999999999999";
+    expect(() => verifyAgreementCall(call({ conditions: [{ kind: 1, target: other, data: "0x", value: 0n }] }), event, expected)).toThrow(/attest by our arbiter/);
+    expect(() => verifyAgreementCall(call({ conditions: [{ kind: 1, target: arbiter, data: "0x", value: 0n }, { kind: 1, target: other, data: "0x", value: 0n }] }), event, expected)).toThrow(/exactly one/);
+    expect(() => verifyAgreementCall(call({ conditions: [{ kind: 2, target: arbiter, data: "0x", value: 0n }] }), event, expected)).toThrow(/attest by our arbiter/);
+    expect(() => verifyAgreementCall(call({ conditions: [] }), event, expected)).toThrow(/exactly one/);
+  });
+
+  it("refuses an expiry before the task's deadline", () => {
+    const short = { ...event, expiry: 1_700_000_000n };
+    expect(() => verifyAgreementCall(call({ expiry: 1_700_000_000n }), short, expected)).toThrow(/expires before/);
+  });
+
+  it("refuses a call through another contract, another function, or a call that differs from the event", () => {
+    expect(() => verifyAgreementCall({ ...call(), to: "0x9999999999999999999999999999999999999999" }, event, expected)).toThrow(/straight to Bull/);
+    expect(() => verifyAgreementCall({ ...call(), to: null }, event, expected)).toThrow(/straight to Bull/);
+    expect(() => verifyAgreementCall({ to: BULL.agreement, input: releaseTx(23n).data }, event, expected)).toThrow(/not a createAgreement/);
+    expect(() => verifyAgreementCall({ to: BULL.agreement, input: "0xdeadbeef" }, event, expected)).toThrow(/not a createAgreement/);
+    expect(() => verifyAgreementCall(call({ amount: 1n }), event, expected)).toThrow(/differ/);
   });
 });

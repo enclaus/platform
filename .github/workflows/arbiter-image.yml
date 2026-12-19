@@ -1,6 +1,13 @@
 # Builds the arbiter image in public and pushes it to ghcr.io/enclaus/arbiter. The enclave's compose
 # file pins the image by the digest this run prints, so anyone can match the running arbiter to this
 # source and this build log.
+#
+# Each build also carries signed provenance: BuildKit's SLSA provenance (mode=max) is pushed with the
+# image, and actions/attest-build-provenance signs a statement with Sigstore (GitHub's OIDC identity
+# for this workflow) that ties the digest to this repository, workflow, commit and run. Check it with
+#   gh attestation verify oci://ghcr.io/enclaus/arbiter@<digest> --owner enclaus
+# Provenance records only public inputs: this repository's URL and commit, the Dockerfile, its build
+# args (the Foundry version and checksum) and the runner. No secrets are passed to the build.
 name: arbiter-image
 on:
   workflow_dispatch:
@@ -10,6 +17,8 @@ on:
 permissions:
   contents: read
   packages: write
+  id-token: write       # Sigstore signing with this workflow's OIDC identity
+  attestations: write   # store the attestation in GitHub's attestation API
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -26,8 +35,18 @@ jobs:
           context: .
           file: arbiter/Dockerfile
           push: true
-          provenance: false
+          provenance: mode=max
           tags: |
             ghcr.io/enclaus/arbiter:latest
             ghcr.io/enclaus/arbiter:${{ github.sha }}
-      - run: echo "image digest ${{ steps.build.outputs.digest }} (source ${{ github.sha }})" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/enclaus/arbiter
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - run: |
+          {
+            echo "image digest ${{ steps.build.outputs.digest }} (source ${{ github.sha }})"
+            echo ""
+            echo "verify: gh attestation verify oci://ghcr.io/enclaus/arbiter@${{ steps.build.outputs.digest }} --owner enclaus"
+          } >> "$GITHUB_STEP_SUMMARY"

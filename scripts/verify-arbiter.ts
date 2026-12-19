@@ -3,7 +3,7 @@
 // event log replayed to RTMR3, and the compose hash. $0, no wallet.
 //   node scripts/verify-arbiter.ts <arbiter url or saved attestation.json> [published compose hash ...]
 // Without published hashes it prints the measured compose hash for you to compare with the one in
-// the public repo's arbiter/phala/docker-compose.yml (Phala builds the app-compose from that file).
+// the public repo's arbiter/enclave/docker-compose.yml (Phala builds the app-compose from that file).
 import { readFileSync } from "node:fs";
 import { getCollateralAndVerify } from "@phala/dcap-qvl";
 import { type ArbiterAttestationDoc, verifyArbiterAttestation } from "@enclaus/core";

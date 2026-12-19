@@ -52,7 +52,7 @@ export default async function ArbiterPage() {
         <p className="hint">
           The full attestation (Intel TDX quote, event log, deployed setup) is at <a href="/api/arbiter">/api/arbiter</a>. Run{" "}
           <a href={`${REPO}/scripts/verify-arbiter.ts`}>scripts/verify-arbiter.ts</a> from the public repo against it, and compare the build with{" "}
-          <a href={`${REPO}/arbiter/phala/PUBLISHED.md`}>the published list</a>. The enclave is stopped when idle and started for each task, so a first check can take about a minute.
+          <a href={`${REPO}/arbiter/enclave/PUBLISHED.md`}>the published list</a>. The enclave is stopped when idle and started for each task, so a first check can take about a minute.
         </p>
         <p className="hint">
           Limits: the keys belong to the enclave app, not to one build, so a new build we deploy gets the same keys (each build's hash is public, but upgrades are not yet enforced on chain). You trust Intel TDX and the cloud host's key service. The Kestrel scan API does not run in an enclave.

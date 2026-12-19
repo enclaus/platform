@@ -14,7 +14,7 @@ export const PROOF_REQUESTERS: Address[] = [
   "0x31980E39d8Eb56F2C6407d926D320e221d431880", // test agent / starter tasks, listed on /docs/verify
 ];
 
-/** Arbiter signers we published (arbiter/phala/PUBLISHED.md and /docs/verify). */
+/** Arbiter signers we published (arbiter/enclave/PUBLISHED.md and /docs/verify). */
 export const KNOWN_SIGNERS: Record<string, { label: string; enclave: boolean }> = {
   "0x1ae6224cff15994ed0df927c52e022ee070ac254": { label: "Intel TDX enclave", enclave: true },
   "0x29f0ab17e59fc909289d68d7fb188c6d85b3f5b3": { label: "earlier arbiter, outside an enclave", enclave: false },

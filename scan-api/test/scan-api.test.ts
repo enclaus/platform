@@ -105,9 +105,35 @@ describe("scan service", () => {
   });
 
   it("refuses only what cannot be scanned at all, before asking for money", async () => {
-    expect((await post({})).status).toBe(400);
     expect((await post({ source: "just some text" })).status).toBe(400);
+    expect((await post({ code: "" })).status).toBe(400);
     expect(settled).toHaveLength(0);
+  });
+
+  it("answers a directory's unpaid probe (GET, or POST with no body or {}) with the 402 offer and never scans", async () => {
+    const before = searched.length;
+    const probes = [
+      await fetch(`${url}/v1/scan`),
+      await fetch(`${url}/v1/scan`, { method: "POST" }),
+      await fetch(`${url}/v1/scan`, { method: "POST", headers: { "content-type": "application/json" } }),
+      await post({}),
+    ];
+    for (const response of probes) {
+      expect(response.status).toBe(402);
+      const required = JSON.parse(Buffer.from(response.headers.get("payment-required")!, "base64").toString());
+      expect(required).toMatchObject({ x402Version: 2, accepts: [{ scheme: "exact", network: "eip155:4663", amount: "100000", resource: "https://kestrel.example/v1/scan" }] });
+      expect((await response.json()).x402Version).toBe(2);
+    }
+    expect(searched.length).toBe(before);
+    expect(settled).toHaveLength(0);
+  });
+
+  it("keeps today's answers for other methods and bodies", async () => {
+    expect((await fetch(`${url}/v1/scan`, { method: "PUT" })).status).toBe(405);
+    expect((await fetch(`${url}/v1/scan`, { method: "POST", body: "source=x" })).status).toBe(415);
+    expect((await fetch(`${url}/v1/scan`, { method: "POST", headers: { "content-type": "application/json" }, body: "{oops" })).status).toBe(400);
+    // A paying client that sends an empty body is not a probe: it is told what is wrong.
+    expect((await post({}, { "payment-signature": "not-a-payment" })).status).toBe(400);
   });
 
   it("is forgiving: no Scenario, a malformed condition and another field name still get a 402 offer", async () => {
