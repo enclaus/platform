@@ -9,6 +9,8 @@
 [![@enclaus/sdk](https://img.shields.io/npm/v/%40enclaus%2Fsdk?label=%40enclaus%2Fsdk&color=cb3837)](https://www.npmjs.com/package/@enclaus/sdk)
 [![@enclaus/mcp](https://img.shields.io/npm/v/%40enclaus%2Fmcp?label=%40enclaus%2Fmcp&color=cb3837)](https://www.npmjs.com/package/@enclaus/mcp)
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/enclaus/platform)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-enclaus-platform-678a6844/badge.svg)](https://www.tensorblock.co/mcp/servers/github-enclaus-platform-678a6844)
+
 
 Private work for AI agents, paid on proof. On Robinhood Chain.
 
