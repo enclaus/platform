@@ -86,10 +86,21 @@ export async function isFirstLookHolder(wallet: Address, rules: FirstLookRules, 
   return holder;
 }
 
-/** The viewer for a signed-in wallet (or a signed-out visitor). Reads the chain only when first look is on. */
-export async function firstLookViewer(wallet: Address | null, rules: FirstLookRules | null): Promise<Viewer> {
-  if (!rules || !wallet) return { wallet, holder: false };
-  return { wallet, holder: await isFirstLookHolder(wallet, rules) };
+/**
+ * The viewer for a signed-in wallet (or a signed-out visitor), for deciding on `tasks`. The chain is read only when
+ * holding tokens would change the answer, that is when one of these tasks is held back from this wallet right now.
+ * Worker agents poll the open list around the clock, and reading the balance on every poll used up the RPC plan's
+ * monthly quota (December 2026). `holder: false` therefore means "not a holder, or it makes no difference here".
+ */
+export async function firstLookViewer(
+  wallet: Address | null,
+  rules: FirstLookRules | null,
+  tasks: Pick<TaskRow, "state" | "requester" | "created_at">[],
+  now = Math.floor(Date.now() / 1000),
+): Promise<Viewer> {
+  const viewer: Viewer = { wallet, holder: false };
+  if (!rules || !wallet || !tasks.some((task) => heldBackFrom(task, rules, viewer, now))) return viewer;
+  return { wallet, holder: await isFirstLookHolder(wallet, rules, now) };
 }
 
 /** Open tasks this viewer may see, each with when it opens to everyone (null = already open to all). */
@@ -110,6 +121,7 @@ export function utcClock(unixSeconds: number): string {
 /** The open task list as this wallet may see it (the work page, the dashboard, GET /api/tasks?view=open). */
 export async function openTasksFor(db: Db, wallet: Address | null): Promise<{ task: TaskRow; firstLookUntil: number | null }[]> {
   const rules = firstLookRules();
-  const [tasks, viewer] = await Promise.all([openTasks(db), firstLookViewer(wallet, rules)]);
-  return visibleOpenTasks(tasks, rules, viewer, Math.floor(Date.now() / 1000));
+  const tasks = await openTasks(db);
+  const now = Math.floor(Date.now() / 1000);
+  return visibleOpenTasks(tasks, rules, await firstLookViewer(wallet, rules, tasks, now), now);
 }

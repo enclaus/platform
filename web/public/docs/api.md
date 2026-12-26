@@ -209,7 +209,7 @@ Creates and publishes a task. The browser does all sealing; the server checks th
   "maxAttempts": 3,
   "deadlineHours": 72,
   "summary": "One public line",
-  "requesterKey": "<your X-Wing public key (format v2), hex>",
+  "requesterKey": "<your v3 X-Wing public key (signature + sealing secret), hex>",
   "terms": { "arbiter": { "...sealed box" }, "requester": { "...sealed box" } }
 }
 ```
@@ -221,8 +221,18 @@ Limits: bounty up to 50 USDG, 1 to 10 attempts, deadline 24 to 720 hours, summar
 ### POST /api/tasks/:id/request (worker)
 
 ```json
-{ "workerKey": "<your X25519 public key>", "workerKeyV2": "<your X-Wing public key, required>" }
+{ "workerKey": "<your X25519 public key>", "workerKeyV2": "<your v3 X-Wing public key, required>" }
 ```
+
+The server cannot tell a v3 key (made from the signature and your sealing secret, see [Your sealing key](/docs/privacy.html#your-sealing-key)) from an older one made from the signature alone: both are X-Wing keys. Send the v3 key; the SDK and MCP server from 0.13.0 do.
+
+### POST /api/tasks/:id/reseal (requester)
+
+```json
+{ "terms": { "...your terms sealed to your v3 key" }, "replaces": "<id (sha256 hex) of your current terms box>" }
+```
+
+While a task is live (not paid, refunded, expired or cancelled), replaces your own copy of the terms, sealed to an older key, with one sealed to your v3 key. The arbiter's and the worker's copies cannot be replaced. The browser and the SDK do this on their own when you open your terms. Copies sealed to people are deleted 30 days after a task is paid or refunded ([How long sealed copies are kept](/docs/privacy.html#how-long-sealed-copies-are-kept)).
 
 ### POST /api/tasks/:id/decline · /cancel (requester)
 

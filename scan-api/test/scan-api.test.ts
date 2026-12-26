@@ -403,9 +403,14 @@ describe("compile before the payment offer", () => {
     const response = await post(broken);
     expect(response.status).toBe(400);
     expect(response.headers.get("payment-required")).toBeNull();
-    expect((await response.json()).error).toMatch(/does not compile.*nothing was charged/);
-    // Asked again: the remembered verdict answers, nothing is compiled twice.
-    expect((await post(broken)).status).toBe(400);
+    const body = await response.json();
+    expect(body.error).toMatch(/does not compile.*nothing was charged/);
+    expect(body).toMatchObject({ kind: "does-not-compile", step: "compile" });
+    expect(body.nextStep).toMatch(/Fix the compile error/);
+    // Asked again: the remembered verdict answers with the same step, nothing is compiled twice.
+    const again = await post(broken);
+    expect(again.status).toBe(400);
+    expect(await again.json()).toMatchObject({ kind: "does-not-compile", step: "compile" });
     expect(compiles).toBe(1);
     expect(settled).toHaveLength(0);
   });

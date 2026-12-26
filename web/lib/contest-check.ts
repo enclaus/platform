@@ -14,10 +14,11 @@
 //
 // No Next.js imports here: the scheduled handler (worker.ts) uses this module too.
 
-import { type AnySealedBox, type Verdict, boxHashAny, verdictFromJson, verifyVerdict } from "@enclaus/core";
-import type { Address, Hex } from "viem";
+import { type AnySealedBox, type Verdict, boxHashAny, verdictFromJson } from "@enclaus/core";
+import type { Address } from "viem";
 import { type Db, type TaskRow, applyEvent, findArbiterTerms } from "./db";
 import { type Attestation, type Env, arbiterRequest } from "./enclave";
+import { checkVerdictSignatures } from "./verdict-signatures";
 
 /** What the submit route keeps before asking the arbiter, so the cron can ask again. */
 export interface PendingCheck {
@@ -31,7 +32,7 @@ export interface PendingCheck {
 
 export type CheckOutcome =
   /** A signed verdict that names this contest, attempt and wallet, verified against the arbiter's signer. */
-  | { kind: "verdict"; verdict: Verdict; verdictJson: unknown; signature: string; details: { id: string; box: AnySealedBox } }
+  | { kind: "verdict"; verdict: Verdict; verdictJson: unknown; signature: string; pqSignature: string | null; details: { id: string; box: AnySealedBox } }
   /** The arbiter answered without a verdict that could be recorded (bad box, wrong signature, other terms). */
   | { kind: "refused"; status: number; message: string }
   /** No usable answer: the arbiter may still have judged the attempt, so ask it again later. */
@@ -89,7 +90,7 @@ export async function askArbiter(
     timeoutMs,
   );
   if (!response) return { kind: "no-answer", reason: "the arbiter did not answer in time" };
-  const result = (await response.json().catch(() => null)) as { verdict?: unknown; signature?: string; details?: unknown; error?: string } | null;
+  const result = (await response.json().catch(() => null)) as { verdict?: unknown; signature?: string; pqSignature?: string; details?: unknown; error?: string } | null;
   // A 4xx is the arbiter turning the request down before judging (bad box, attempt out of range).
   // A 5xx may come from the gateway in front of the enclave while the check still runs, or from a
   // failure after the verdict was signed, so it is treated as no answer and asked again.
@@ -107,18 +108,17 @@ export async function askArbiter(
   } catch {
     return { kind: "refused", status: 502, message: "the arbiter's verdict could not be read; nothing was recorded" };
   }
-  const genuine =
-    verdict.taskId === task.id &&
-    verdict.attempt === pending.attempt &&
-    verdict.worker?.toLowerCase() === pending.worker.toLowerCase() &&
-    (await verifyVerdict(verdict, result.signature as Hex, arbiter.signer).catch(() => false));
-  if (!genuine) return { kind: "refused", status: 502, message: "the verdict signature does not match the arbiter; nothing was recorded" };
+  const signed =
+    verdict.taskId === task.id && verdict.attempt === pending.attempt && verdict.worker?.toLowerCase() === pending.worker.toLowerCase()
+      ? await checkVerdictSignatures(verdict, result.signature, result.pqSignature, arbiter)
+      : false;
+  if (!signed) return { kind: "refused", status: 502, message: "the verdict signature does not match the arbiter; nothing was recorded" };
   if (verdict.commitment.toLowerCase() !== task.commitment.toLowerCase()) {
     return { kind: "refused", status: 409, message: "the sealed terms do not match the contest's commitment; this contest cannot pay out" };
   }
   const details = await detailsBox(result.details);
   if (!details) return { kind: "no-answer", reason: "the arbiter's answer had no readable details" };
-  return { kind: "verdict", verdict, verdictJson: result.verdict, signature: result.signature, details };
+  return { kind: "verdict", verdict, verdictJson: result.verdict, signature: result.signature, pqSignature: signed.pqSignature, details };
 }
 
 /**
@@ -130,8 +130,8 @@ export async function recordContestVerdict(db: Db, taskId: string, pending: Pick
   await addBoxOnce(db, { id: pending.exploitId, task_id: taskId, kind: "exploit", attempt: pending.attempt, recipient: pending.exploit.to, body: JSON.stringify(pending.exploit) });
   await addBoxOnce(db, { id: outcome.details.id, task_id: taskId, kind: "verdict-details", attempt: pending.attempt, recipient: outcome.details.box.to, body: JSON.stringify(outcome.details.box) });
   await db
-    .prepare("INSERT INTO attempts (task_id, attempt, worker, outcome, verdict_json, signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .bind(taskId, pending.attempt, pending.worker, outcome.verdict.outcome, JSON.stringify(outcome.verdictJson), outcome.signature, nowSec)
+    .prepare("INSERT INTO attempts (task_id, attempt, worker, outcome, verdict_json, signature, pq_signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(taskId, pending.attempt, pending.worker, outcome.verdict.outcome, JSON.stringify(outcome.verdictJson), outcome.signature, outcome.pqSignature ?? null, nowSec)
     .run();
   // A miss (or an invalid exploit) puts the contest straight back on the market for everyone. A win
   // fixes the winner and attempt; the cron locks the bounty for this wallet and the arbiter releases it.
@@ -147,8 +147,9 @@ async function addBoxOnce(db: Db, box: { id: string; task_id: string; kind: "exp
   const stored = await db.prepare("SELECT id FROM boxes WHERE id = ?").bind(box.id).first<{ id: string }>();
   if (stored) return;
   await db
-    .prepare("INSERT INTO boxes (id, task_id, kind, attempt, recipient, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .bind(box.id, box.task_id, box.kind, box.attempt, box.recipient, box.body, Math.floor(Date.now() / 1000))
+    .prepare("INSERT INTO boxes (id, task_id, kind, attempt, recipient, body, holder, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    // The exploit is sealed to the arbiter; the details to the requester (person-sealed, lib/retention.ts).
+    .bind(box.id, box.task_id, box.kind, box.attempt, box.recipient, box.body, box.kind === "exploit" ? "arbiter" : "requester", Math.floor(Date.now() / 1000))
     .run();
 }
 

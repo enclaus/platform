@@ -24,10 +24,11 @@ export default function ScanBoardPage() {
             <div className="section-title"><h2>{week.label}</h2></div>
             <div className="stats">
               <div className="stat"><span>Contracts checked</span><b>{week.checked}</b><small>newest on Sourcify</small></div>
-              <div className="stat"><span>None worked</span><b>{week.counts.noneWorked}</b><small>listed in full</small></div>
+              <div className="stat"><span>None worked</span><b>{week.counts.noneWorked}</b><small>listed in full{week.counts.notCounted ? `; ${week.counts.notCounted} more not counted` : ""}</small></div>
               <div className="stat"><span>Could not scan</span><b>{couldNotScan}</b><small>{week.counts.multiFile} multi-file, {week.counts.notSetUp} setup, {week.counts.compileFailed} compile</small></div>
               <div className="stat"><span>Attack worked</span><b>{week.counts.attackWorked}</b><small>shown masked; owner first</small></div>
             </div>
+            {week.correction && <p className="scan-board-correction">{week.correction}</p>}
             <div className="table-wrap">
               <table className="data data--static scan-board">
                 <thead><tr><th>Contract</th><th>Address</th><th>Verified (UTC)</th><th className="right">Attacks tried</th><th>Result</th></tr></thead>
@@ -42,12 +43,12 @@ export default function ScanBoardPage() {
                     </tr>
                   ))}
                   {week.rows.map((row) => (
-                    <tr key={row.address}>
+                    <tr key={row.address} className={row.notCounted ? "scan-board-void" : undefined}>
                       <td className="cell-title"><b>{row.name}</b><span>solc {row.compiler}</span></td>
                       <td className="mono"><a href={`${EXPLORER}/address/${row.address}`} target="_blank" rel="noreferrer" title={row.address}>{shortAddress(row.address)}</a></td>
                       <td className="mono">{row.verifiedAt}</td>
-                      <td className="num right">{row.tried}</td>
-                      <td className="mono">none worked</td>
+                      <td className="num right">{row.notCounted ? "" : row.tried}</td>
+                      <td className="mono">{row.notCounted ? `not counted: ${row.notCounted}` : "none worked"}</td>
                     </tr>
                   ))}
                 </tbody>

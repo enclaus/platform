@@ -16,6 +16,7 @@ import { participationOf, participationText, withLegacy } from "@/lib/participan
 import { proofEligible } from "@/lib/proof";
 import { currentWallet } from "@/lib/session";
 import { tokenBuyUrl } from "@/lib/token";
+import { topupEnabled } from "@/lib/topup";
 import { EXPLORER, HOLD_HOURS, deadlineText, shortAddress, termsText, usdg } from "@/lib/task-view";
 
 export const metadata: Metadata = { title: "Task" };
@@ -107,7 +108,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   const now = Math.floor(Date.now() / 1000);
   const ends = firstLookEnds(task, rules);
   const firstLook = ends !== null && ends > now && role === "viewer"
-    ? { until: utcClock(ends), heldBack: heldBackFrom(task, rules, await firstLookViewer(wallet, rules), now) }
+    ? { until: utcClock(ends), heldBack: heldBackFrom(task, rules, await firstLookViewer(wallet, rules, [task], now), now) }
     : null;
 
   return (
@@ -179,7 +180,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
           {contest ? (
             <ContestActions task={publicTask(task)} isRequester={role === "requester"} wallet={wallet} buyUrl={tokenBuyUrl()} />
           ) : (
-            <TaskActions task={publicTask(task)} role={role} wallet={wallet} paymentPending={task.state === "checking" && task.winning_attempt !== null} firstLook={firstLook} />
+            <TaskActions task={publicTask(task)} role={role} wallet={wallet} paymentPending={task.state === "checking" && task.winning_attempt !== null} firstLook={firstLook} topup={topupEnabled()} />
           )}
         </aside>
       </div>

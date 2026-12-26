@@ -27,7 +27,13 @@ export type Condition =
    * target, so on a fork of the live chain it cannot come true through trading or arbitrage elsewhere
    * (which "funds-leave" can). The measure is read before and after the exploit.
    */
-  | { template: "target-loses"; measure: Measure; minDrop?: string };
+  | { template: "target-loses"; measure: Measure; minDrop?: string }
+  /**
+   * A view on the target that returns bool ends up as `to`, having started as the opposite: a vault
+   * that unlocks (locked() -> false), a switch that turns on, a paused contract that unpauses.
+   * Added 2026-12-20 for the scan API; the live arbiter (0.5.0) does not know it yet.
+   */
+  | { template: "flag-flips"; getter: ViewSignature; to: boolean };
 
 /**
  * What "target-loses" reads. Balances default to the target as holder. "view" calls any contract
@@ -41,10 +47,12 @@ export type Measure =
 
 /** Values the runner reads from the chain, before or after the exploit. */
 export type ConditionReading =
-  | { template: "funds-leave"; attackerBalance: bigint }
+  /** attackerEth (ERC-20 assets only): the Exploit's own ETH balance, so tokens it simply bought or got for a deposit do not count. */
+  | { template: "funds-leave"; attackerBalance: bigint; attackerEth?: bigint }
   | { template: "role-taken"; holder: Address }
   | { template: "invariant"; lhs: bigint; rhs: bigint }
-  | { template: "target-loses"; value: bigint };
+  | { template: "target-loses"; value: bigint }
+  | { template: "flag-flips"; value: boolean };
 
 const SIGNATURE = /^[A-Za-z_][A-Za-z0-9_]*\(\)$/;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -119,6 +127,10 @@ export function validateCondition(condition: Condition): void {
     case "role-taken":
       checkSignature(condition.getter, "getter");
       return;
+    case "flag-flips":
+      if (!SIGNATURE.test(condition.getter ?? "")) throw new TypeError(`getter must be a no-argument bool view like "locked()", got "${condition.getter}"`);
+      if (typeof condition.to !== "boolean") throw new TypeError("to must be true or false");
+      return;
     case "invariant":
       checkSignature(condition.lhs, "lhs");
       checkSignature(condition.rhs, "rhs");
@@ -157,9 +169,17 @@ export function isConditionTrue(condition: Condition, before: ConditionReading, 
     throw new TypeError("readings do not match the condition template");
   }
   switch (condition.template) {
-    case "funds-leave":
-      return (after as Extract<ConditionReading, { template: "funds-leave" }>).attackerBalance >
-        (before as Extract<ConditionReading, { template: "funds-leave" }>).attackerBalance;
+    case "funds-leave": {
+      const start = before as Extract<ConditionReading, { template: "funds-leave" }>;
+      const end = after as Extract<ConditionReading, { template: "funds-leave" }>;
+      if (end.attackerBalance <= start.attackerBalance) return false;
+      // ERC-20: more tokens count only if the Exploit spent no ETH on balance. Its only funds are its ETH
+      // float, so buying the token or depositing ETH for it (a correct sale or vault) is not a theft
+      // (found 2026-12-07, docs/kestrel-realworld.md). A token bug that needs ETH paid and not won back
+      // is missed by this rule; withdraw the ETH in the same exploit.
+      if (condition.asset.kind === "erc20" && start.attackerEth !== undefined && end.attackerEth !== undefined) return end.attackerEth >= start.attackerEth;
+      return true;
+    }
     case "role-taken":
       return sameAddress((after as Extract<ConditionReading, { template: "role-taken" }>).holder, attacker);
     case "invariant": {
@@ -171,6 +191,8 @@ export function isConditionTrue(condition: Condition, before: ConditionReading, 
       const end = (after as Extract<ConditionReading, { template: "target-loses" }>).value;
       return end < start && start - end >= BigInt(condition.minDrop ?? "1");
     }
+    case "flag-flips":
+      return (after as Extract<ConditionReading, { template: "flag-flips" }>).value === condition.to;
   }
 }
 
@@ -186,6 +208,10 @@ export function isValidStartingState(condition: Condition, before: ConditionRead
   if (condition.template === "target-loses") {
     // Nothing to lose means no task: the measure must start at least at minDrop.
     return (before as Extract<ConditionReading, { template: "target-loses" }>).value >= BigInt(condition.minDrop ?? "1");
+  }
+  if (condition.template === "flag-flips") {
+    // Already at the target value means there is nothing to flip.
+    return (before as Extract<ConditionReading, { template: "flag-flips" }>).value !== condition.to;
   }
   return true; // funds-leave compares against its own starting balance
 }

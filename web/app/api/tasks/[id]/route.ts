@@ -25,7 +25,7 @@ export const GET = route(async (_request: Request, { params }: { params: Promise
     const own = [await recipientIdOf(task.worker_key!), ...(task.worker_key_v2 ? [await recipientIdOf(task.worker_key_v2)] : [])];
     boxes.terms = (await Promise.all(own.map((recipient) => boxesOf(db, id, "terms", recipient)))).flat().map((b) => JSON.parse(b.body));
   }
-  const attempts = (await db.prepare("SELECT attempt, worker, outcome, verdict_json, signature, created_at FROM attempts WHERE task_id = ? ORDER BY attempt").bind(id).all()).results;
+  const attempts = (await db.prepare("SELECT attempt, worker, outcome, verdict_json, signature, pq_signature, created_at FROM attempts WHERE task_id = ? ORDER BY attempt").bind(id).all()).results;
   // First look: while set and in the future, only token holders (and the requester) can ask for it.
   const ends = firstLookEnds(task, firstLookRules());
   const firstLookUntil = ends !== null && ends > Math.floor(Date.now() / 1000) ? ends : null;

@@ -7,9 +7,9 @@ import { createServer as createHttpServer } from "node:http";
 import { beforeEach, describe, expect, it } from "vitest";
 import { type Hex, encodeFunctionData, erc20Abi } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { type QuoteCheck, type SealedBox, generateKeyPair, openText, reportDataOf } from "@enclaus/core";
+import { type AnySealedBox, type QuoteCheck, type XWingKeyPair, boxHashAny, generateKeyPair, generateXWingKeyPair, openAnyText, reportDataOf, sealTo, sealingKeyMessage, sealingKeyV2FromSignature, sealingKeyV3FromSignature } from "@enclaus/core";
 import { AGREEMENT_ABI, BULL, USDG, expectedTermsHash } from "@enclaus/escrow";
-import { EnclausClient, EnclausError, parsePublishedBuilds } from "../src/index.ts";
+import { EnclausClient, EnclausError, SEALING_SECRET_MISSING, parsePublishedBuilds } from "../src/index.ts";
 
 const BASE = "https://enclaus.test";
 const PUBLISHED = "https://published.test/PUBLISHED.md";
@@ -26,31 +26,36 @@ function runtimeEvent(name: string, payloadHex: string) {
 
 interface Fake {
   arbiterKey: Awaited<ReturnType<typeof generateKeyPair>>;
+  arbiterKeyV2: XWingKeyPair;
   signer: ReturnType<typeof privateKeyToAccount>;
   quoteCheck: QuoteCheck;
   published: string;
-  tasks: Map<string, { task: Record<string, unknown>; boxes: SealedBox[]; commitment: Hex; publicTerms?: Record<string, unknown> }>;
+  tasks: Map<string, { task: Record<string, unknown>; boxes: AnySealedBox[]; commitment: Hex; publicTerms?: Record<string, unknown> }>;
   tamperPayee: boolean;
+  calls: { route: string; body: Record<string, unknown> }[];
 }
 let fake: Fake;
 
 async function setup() {
   const arbiterKey = await generateKeyPair(true);
+  const arbiterKeyV2 = await generateXWingKeyPair();
   const signer = privateKeyToAccount(generatePrivateKey());
   const events = [runtimeEvent("app-id", "11".repeat(20)), runtimeEvent("compose-hash", composeHash)];
   let rtmr = Buffer.alloc(48);
   for (const e of events) rtmr = sha384(rtmr, Buffer.from(e.digest, "hex"));
   const reportData = new Uint8Array(64);
-  reportData.set(Buffer.from(reportDataOf(arbiterKey.publicKey, signer.address).slice(2), "hex"));
+  reportData.set(Buffer.from(reportDataOf(arbiterKey.publicKey, signer.address, arbiterKeyV2.publicKey).slice(2), "hex"));
   fake = {
     arbiterKey,
+    arbiterKeyV2,
     signer,
     quoteCheck: { status: "UpToDate", reportData, rtMr3: new Uint8Array(rtmr) },
     published: `| Date | Compose hash |\n|---|---|\n| 2026-12-01 | \`${composeHash}\` | current |\n| 2026-11-30 (retired) | \`${"00".repeat(32)}\` | old |\n`,
     tasks: new Map(),
     tamperPayee: false,
+    calls: [],
   };
-  (fake as Fake & { doc: unknown }).doc = { mode: "TDX", sealingPublicKey: arbiterKey.publicKey, signer: signer.address, quote: "00", eventLog: JSON.stringify(events), appCompose, composeHash };
+  (fake as Fake & { doc: unknown }).doc = { mode: "TDX", sealingPublicKey: arbiterKey.publicKey, sealingPublicKeyV2: arbiterKeyV2.publicKey, signer: signer.address, quote: "00", eventLog: JSON.stringify(events), appCompose, composeHash };
 }
 
 const worker = "0x2222222222222222222222222222222222222222";
@@ -99,10 +104,30 @@ const fakeFetch: typeof fetch = async (input, init) => {
       workerKey: "ab".repeat(32),
     });
   }
+  const action = path.match(/^\/api\/tasks\/([0-9a-f]{16})\/(reseal|request)$/);
+  if (action && init?.method === "POST") {
+    fake.calls.push({ route: action[2], body });
+    const target = fake.tasks.get(action[1]);
+    if (action[2] === "reseal" && target) {
+      const index = (await Promise.all(target.boxes.map((box) => boxHashAny(box)))).indexOf(body.replaces);
+      if (index < 0) return json({ error: "replaces: no such terms box on this task" }, 404);
+      target.boxes[index] = body.terms;
+      return json({ ok: true });
+    }
+    return json({ task: { id: action[1], state: "requested" } });
+  }
   return json({ error: "not found" }, 404);
 };
 
-const client = () => new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), baseUrl: BASE, publishedBuildsUrl: PUBLISHED, fetchImpl: fakeFetch, verifyQuote: async () => fake.quoteCheck });
+const newSecret = () => crypto.getRandomValues(new Uint8Array(32));
+const client = (sealingSecret: Uint8Array | undefined = newSecret()) => new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), baseUrl: BASE, publishedBuildsUrl: PUBLISHED, fetchImpl: fakeFetch, verifyQuote: async () => fake.quoteCheck, sealingSecret });
+
+/** Opens the arbiter's copy of a posted task's terms with the fake arbiter's X-Wing key. */
+async function openForArbiter(taskId: string) {
+  const stored = fake.tasks.get(taskId)!;
+  const box = stored.boxes.find((candidate) => candidate.to === fake.arbiterKeyV2.keyId)!;
+  return JSON.parse(await openAnyText(box, { v2: fake.arbiterKeyV2 }, `task-terms:${taskId}`));
+}
 
 beforeEach(setup);
 
@@ -127,9 +152,7 @@ describe("EnclausClient", () => {
   it("seals a new task to the verified arbiter and to the requester, who can open it again", async () => {
     const me = client();
     const task = await me.postTask({ source: "pragma solidity 0.8.24;\ncontract Scenario { function target() external view returns (address) { return address(this); } }", condition: { template: "role-taken", getter: "owner()" }, bountyUsdg: "1", summary: "Test task" });
-    const stored = fake.tasks.get(task.id)!;
-    const toArbiter = stored.boxes.find((box) => box.to === fake.arbiterKey.publicKey)!;
-    const opened = JSON.parse(await openText(toArbiter, fake.arbiterKey.privateKey, `task-terms:${task.id}`));
+    const opened = await openForArbiter(task.id);
     expect(opened).toMatchObject({ taskId: task.id, bountyUsdg: "1", condition: { template: "role-taken" } });
     await expect(me.openTerms(task.id)).resolves.toMatchObject({ taskId: task.id });
   });
@@ -138,7 +161,7 @@ describe("EnclausClient", () => {
     const task = await client().postTask({ source: "contract Scenario {}", condition: { template: "role-taken", getter: "owner()" }, bountyUsdg: "2", summary: "Contest", contest: true });
     expect(task).toMatchObject({ kind: "contest", state: "open" });
     const stored = fake.tasks.get(task.id)!;
-    const sealedForArbiter = JSON.parse(await openText(stored.boxes.find((box) => box.to === fake.arbiterKey.publicKey)!, fake.arbiterKey.privateKey, `task-terms:${task.id}`));
+    const sealedForArbiter = await openForArbiter(task.id);
     expect(stored.publicTerms).toEqual(sealedForArbiter);
     const stranger = client();
     await expect(stranger.openTerms(task.id)).resolves.toMatchObject({ taskId: task.id, contest: true });
@@ -161,11 +184,10 @@ describe("EnclausClient", () => {
     await new Promise<void>((resolve) => rpc.listen(0, "127.0.0.1", resolve));
     const RPC = `http://127.0.0.1:${(rpc.address() as AddressInfo).port}`;
     try {
-      const me = new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), baseUrl: BASE, rpcUrl: RPC, publishedBuildsUrl: PUBLISHED, fetchImpl: fakeFetch, verifyQuote: async () => fake.quoteCheck });
+      const me = new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), baseUrl: BASE, rpcUrl: RPC, publishedBuildsUrl: PUBLISHED, fetchImpl: fakeFetch, verifyQuote: async () => fake.quoteCheck, sealingSecret: newSecret() });
       const address = "0x023623568f41c032EC2f4bBa368DBAFC123160CC";
       const task = await me.postTask({ deployedContract: { address }, condition: { template: "target-loses", measure: { kind: "eth" } }, bountyUsdg: "1", summary: "Fork test" });
-      const stored = fake.tasks.get(task.id)!;
-      const opened = JSON.parse(await openText(stored.boxes.find((box) => box.to === fake.arbiterKey.publicKey)!, fake.arbiterKey.privateKey, `task-terms:${task.id}`));
+      const opened = await openForArbiter(task.id);
       // Block 0x64 = 100, pinned 5 behind = 95.
       expect(opened.target).toEqual({ kind: "fork", address, blockNumber: "95" });
       expect(opened.condition).toMatchObject({ template: "target-loses" });
@@ -358,6 +380,87 @@ describe("EnclausClient", () => {
     } finally {
       await new Promise((resolve) => rpc.close(() => resolve(undefined)));
     }
+  });
+
+  describe("v3 sealing key (signature + local secret)", () => {
+    const source = "pragma solidity 0.8.24;\ncontract Scenario { function target() external view returns (address) { return address(this); } }";
+    const newTask = { source, condition: { template: "role-taken" as const, getter: "owner()" }, bountyUsdg: "1", summary: "v3 test" };
+
+    it("seals the requester's copy and requesterKey to the v3 key, never the signature-only v2 key", async () => {
+      const account = privateKeyToAccount(generatePrivateKey());
+      const secret = newSecret();
+      const me = new EnclausClient({ account, baseUrl: BASE, publishedBuildsUrl: PUBLISHED, fetchImpl: fakeFetch, verifyQuote: async () => fake.quoteCheck, sealingSecret: secret });
+      const task = await me.postTask(newTask);
+      const signature = await account.signMessage({ message: sealingKeyMessage(account.address) });
+      const v3 = await sealingKeyV3FromSignature(signature, secret);
+      const v2 = await sealingKeyV2FromSignature(signature);
+      const boxes = fake.tasks.get(task.id)!.boxes;
+      expect(boxes.map((box) => box.to)).toEqual([fake.arbiterKeyV2.keyId, v3.keyId]);
+      expect(boxes.some((box) => box.to === v2.keyId)).toBe(false);
+      expect((await openForArbiter(task.id)).requesterKey).toBe(v3.publicKey);
+      expect((await me.sealingKeys()).v3?.keyId).toBe(v3.keyId);
+    });
+
+    it("without a secret: refuses to post or request (412), but still opens older boxes", async () => {
+      const account = privateKeyToAccount(generatePrivateKey());
+      const me = new EnclausClient({ account, baseUrl: BASE, publishedBuildsUrl: PUBLISHED, fetchImpl: fakeFetch, verifyQuote: async () => fake.quoteCheck });
+      await expect(me.postTask(newTask)).rejects.toMatchObject({ status: 412, message: SEALING_SECRET_MISSING });
+      await expect(me.requestTask("0123456789abcdef")).rejects.toMatchObject({ status: 412 });
+      expect(fake.calls).toEqual([]);
+      // A task posted earlier with the v2 (signature-only) key still opens.
+      const id = "00112233445566ff";
+      const v2 = await sealingKeyV2FromSignature(await account.signMessage({ message: sealingKeyMessage(account.address) }));
+      fake.tasks.set(id, { task: { id, kind: "exclusive", state: "open" }, boxes: [await sealTo(JSON.stringify({ taskId: id }), v2.publicKey, `task-terms:${id}`)], commitment: "0x00" });
+      await expect(me.openTerms(id)).resolves.toMatchObject({ taskId: id });
+      expect(fake.calls).toEqual([]); // nothing to re-seal to without a v3 key
+    });
+
+    it("requestTask gives the v3 key as workerKeyV2", async () => {
+      const me = client();
+      await me.requestTask("0123456789abcdef");
+      const { v3 } = await me.sealingKeys();
+      expect(fake.calls[0]).toMatchObject({ route: "request", body: { workerKeyV2: v3!.publicKey } });
+    });
+
+    it("re-seals a live task's own copy from v2 to v3, replacing the old box", async () => {
+      const account = privateKeyToAccount(generatePrivateKey());
+      const secret = newSecret();
+      const me = new EnclausClient({ account, baseUrl: BASE, publishedBuildsUrl: PUBLISHED, fetchImpl: fakeFetch, verifyQuote: async () => fake.quoteCheck, sealingSecret: secret });
+      const signature = await account.signMessage({ message: sealingKeyMessage(account.address) });
+      const v2 = await sealingKeyV2FromSignature(signature);
+      const v3 = await sealingKeyV3FromSignature(signature, secret);
+      const id = "aabbccddeeff0011";
+      const old = await sealTo(JSON.stringify({ taskId: id }), v2.publicKey, `task-terms:${id}`);
+      fake.tasks.set(id, { task: { id, kind: "exclusive", state: "working" }, boxes: [old], commitment: "0x00" });
+      await expect(me.openTerms(id)).resolves.toMatchObject({ taskId: id });
+      expect(fake.calls).toHaveLength(1);
+      expect(fake.calls[0].body.replaces).toBe(await boxHashAny(old));
+      expect(fake.tasks.get(id)!.boxes[0].to).toBe(v3.keyId);
+      // Next time it opens with v3 and nothing more is sent.
+      await expect(me.openTerms(id)).resolves.toMatchObject({ taskId: id });
+      expect(fake.calls).toHaveLength(1);
+    });
+
+    it("sealingSecretFile: created once with a notice, then the same key from the same file", async () => {
+      const { mkdtemp, rm } = await import("node:fs/promises");
+      const { tmpdir } = await import("node:os");
+      const path = await import("node:path");
+      const dir = await mkdtemp(path.join(tmpdir(), "enclaus-sdk-"));
+      try {
+        const account = privateKeyToAccount(generatePrivateKey());
+        const file = path.join(dir, "key.txt.sealing");
+        const notices: string[] = [];
+        const options = { account, baseUrl: BASE, publishedBuildsUrl: PUBLISHED, fetchImpl: fakeFetch, sealingSecretFile: file, onNotice: (line: string) => notices.push(line) };
+        const first = (await new EnclausClient(options).sealingKeys()).v3!;
+        const second = (await new EnclausClient(options).sealingKeys()).v3!;
+        expect(second.keyId).toBe(first.keyId);
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toMatch(/Created a new sealing secret/);
+        expect(() => new EnclausClient({ ...options, sealingSecret: newSecret() })).toThrow(/not both/);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   it("reports HTTP errors with their status", async () => {

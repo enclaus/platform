@@ -1,10 +1,11 @@
 // Posts one sealed task as a throwaway requester wallet, for trying worker agents locally.
 //   node scripts/post-test-task.ts [http://localhost:4881] [fixture-folder]
-// Sealed exactly as the browser does: format v2 (X-Wing), terms to the arbiter and to the requester's own key.
+// Sealed exactly as the browser does: format v2 (X-Wing), terms to the arbiter and to the requester's own v3 key
+// (signature + a local secret; a throwaway one here, so the requester's copy cannot be opened later).
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { type TaskTerms, commitmentOfTerms, randomSalt, sealingKeyMessage, sealingKeyV2FromSignature, sealTo, signInMessage } from "../packages/core/src/index.ts";
+import { type TaskTerms, commitmentOfTerms, randomSalt, newSealingSecret, sealingKeyMessage, sealingKeyV3FromSignature, sealTo, signInMessage } from "../packages/core/src/index.ts";
 
 const base = process.argv[2] ?? "http://localhost:4881";
 const folder = process.argv[3] ?? "fixtures-heldout/open-mint";
@@ -17,7 +18,7 @@ const message = signInMessage({ address: requester.address, domain: new URL(base
 const verified = await fetch(`${base}/api/auth/verify`, { method: "POST", headers: { "content-type": "application/json", cookie: nonceCookie }, body: JSON.stringify({ message, signature: await requester.signMessage({ message }) }) });
 const cookie = verified.headers.getSetCookie().map((c) => c.split(";")[0]).find((c) => c.startsWith("enclaus_session="))!;
 
-const key = await sealingKeyV2FromSignature(await requester.signMessage({ message: sealingKeyMessage(requester.address) }));
+const key = await sealingKeyV3FromSignature(await requester.signMessage({ message: sealingKeyMessage(requester.address) }), newSealingSecret());
 const arbiter = await (await fetch(`${base}/api/arbiter`)).json();
 const { condition, scenarioEth } = JSON.parse(readFileSync(path.join(folder, "case.json"), "utf8"));
 const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");

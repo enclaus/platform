@@ -24,7 +24,12 @@ export const DSTACK_RUNTIME_EVENT_TYPE = 0x08000001;
  * format v2 (X-Wing) sealing key binds all three under the "v2" label; one without binds the two
  * v1 keys as before, so a v1 attestation still verifies.
  */
-export function reportDataOf(sealingPublicKey: string, signer: string, sealingPublicKeyV2?: string | null): `0x${string}` {
+export function reportDataOf(sealingPublicKey: string, signer: string, sealingPublicKeyV2?: string | null, verdictPublicKeyPq?: string | null): `0x${string}` {
+  if (verdictPublicKeyPq) {
+    // v3 (arbiter 0.6.0): also binds the ML-DSA-65 verdict key. Needs the v2 sealing key.
+    if (!sealingPublicKeyV2) throw new TypeError("a v3 attestation needs the v2 sealing key");
+    return keccak256(toHex(`enclaus-arbiter:v3|${sealingPublicKey.toLowerCase()}|${sealingPublicKeyV2.toLowerCase()}|${signer.toLowerCase()}|${verdictPublicKeyPq.toLowerCase()}`));
+  }
   if (sealingPublicKeyV2) {
     return keccak256(toHex(`enclaus-arbiter:v2|${sealingPublicKey.toLowerCase()}|${sealingPublicKeyV2.toLowerCase()}|${signer.toLowerCase()}`));
   }
@@ -37,6 +42,8 @@ export interface ArbiterAttestationDoc {
   /** Format v2 sealing key (X-Wing, hex, 1216 bytes), when the arbiter has one. */
   sealingPublicKeyV2?: string | null;
   signer: string;
+  /** ML-DSA-65 verdict key (hex, 1952 bytes), arbiter 0.6.0 and later. */
+  verdictPublicKeyPq?: string | null;
   /** TDX quote, hex. */
   quote: string | null;
   /** dstack event log, JSON text. */
@@ -60,6 +67,8 @@ export interface AttestationResult {
   /** Present only when the quote binds it. */
   sealingPublicKeyV2: string | null;
   signer: string;
+  /** Present only when the quote binds it (v3). */
+  verdictPublicKeyPq: string | null;
 }
 
 export class AttestationError extends Error {}
@@ -88,7 +97,7 @@ export async function verifyArbiterAttestation(
   if (!ACCEPTED_TCB.has(checked.status)) throw new AttestationError(`the enclave's Intel TCB status is ${checked.status}`);
 
   // 2. The keys were made inside it.
-  const expected = fromHex(reportDataOf(doc.sealingPublicKey, doc.signer, doc.sealingPublicKeyV2));
+  const expected = fromHex(reportDataOf(doc.sealingPublicKey, doc.signer, doc.sealingPublicKeyV2, doc.verdictPublicKeyPq));
   if (!equal(checked.reportData.slice(0, 32), expected)) throw new AttestationError("the quote does not bind these keys");
 
   // 3. The event log is the measured one.
@@ -119,7 +128,7 @@ export async function verifyArbiterAttestation(
   const published = options.publishedComposeHashes.map((hash) => hash.trim().toLowerCase().replace(/^0x/, "")).filter(Boolean);
   if (!published.includes(computed)) throw new AttestationError(`compose hash ${computed} is not a published Enclaus arbiter build`);
 
-  return { tcbStatus: checked.status, composeHash: computed, sealingPublicKey: doc.sealingPublicKey.toLowerCase(), sealingPublicKeyV2: doc.sealingPublicKeyV2?.toLowerCase() ?? null, signer: doc.signer };
+  return { tcbStatus: checked.status, composeHash: computed, sealingPublicKey: doc.sealingPublicKey.toLowerCase(), sealingPublicKeyV2: doc.sealingPublicKeyV2?.toLowerCase() ?? null, signer: doc.signer, verdictPublicKeyPq: doc.verdictPublicKeyPq?.toLowerCase() ?? null };
 }
 
 /** dstack runtime event digest (cc-eventlog runtime_events.rs, v1 and v2). */

@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Address, type Hex, createPublicClient, createTestClient, createWalletClient, defineChain, http, parseAbi, parseEther, parseUnits } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { type SealedBox, type TaskTerms, commitmentOfTerms, openText, randomSalt, seal, sealingKeyFromSignature, sealingKeyMessage, signInMessage } from "../packages/core/src/index.ts";
+import { type SealedBox, type TaskTerms, commitmentOfTerms, newSealingSecret, openText, randomSalt, seal, sealingKeyFromSignature, sealingKeyMessage, signInMessage } from "../packages/core/src/index.ts";
 import { USDG } from "../packages/escrow/src/index.ts";
 import { KestrelAgent } from "../packages/kestrel/src/index.ts";
 import { startFork } from "./lib/fork.ts";
@@ -88,7 +88,7 @@ try {
 
   // Kestrel: a fresh wallet, a fresh state file. First tick should request the task.
   const kestrelAccount = privateKeyToAccount(generatePrivateKey());
-  const agent = new KestrelAgent({ baseUrl: BASE, account: kestrelAccount, stateFile: path.join(dataDir, "kestrel-state.json"), maxOpenRequests: 50, log: (line) => console.log(`      kestrel: ${line}`) });
+  const agent = new KestrelAgent({ baseUrl: BASE, account: kestrelAccount, stateFile: path.join(dataDir, "kestrel-state.json"), sealingSecret: newSealingSecret(), maxOpenRequests: 50, log: (line) => console.log(`      kestrel: ${line}`) });
   await agent.tick();
   const afterRequest = (await api(`/api/tasks/${id}`)).body.task;
   check(afterRequest.state === "requested" && afterRequest.worker?.toLowerCase() === kestrelAccount.address.toLowerCase(), "Kestrel requested the task on its own");

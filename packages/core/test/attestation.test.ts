@@ -43,6 +43,22 @@ describe("verifyArbiterAttestation", () => {
     await expect(verifyArbiterAttestation({ ...v1.doc, sealingPublicKeyV2: v2 }, { verifyQuote: v1.verifyQuote, publishedComposeHashes: [composeHash] })).rejects.toThrow(/does not bind/);
   });
 
+  it("binds the ML-DSA verdict key (v3) and refuses a stripped or swapped one", async () => {
+    const v2 = "cd".repeat(1216);
+    const pq = "9a".repeat(1952);
+    const bound = build({ reportData: reportDataOf(sealingPublicKey, signer, v2, pq) });
+    const withPq = { ...bound.doc, sealingPublicKeyV2: v2, verdictPublicKeyPq: pq };
+    const options = { verifyQuote: bound.verifyQuote, publishedComposeHashes: [composeHash] };
+    await expect(verifyArbiterAttestation(withPq, options)).resolves.toMatchObject({ sealingPublicKeyV2: v2, verdictPublicKeyPq: pq });
+    await expect(verifyArbiterAttestation({ ...withPq, verdictPublicKeyPq: undefined }, options)).rejects.toThrow(/does not bind/);
+    await expect(verifyArbiterAttestation({ ...withPq, verdictPublicKeyPq: "8b".repeat(1952) }, options)).rejects.toThrow(/does not bind/);
+    // A v2 quote (arbiter 0.5.0) cannot be passed off as carrying an ML-DSA key, and reports none.
+    const old = build({ reportData: reportDataOf(sealingPublicKey, signer, v2) });
+    const oldOptions = { verifyQuote: old.verifyQuote, publishedComposeHashes: [composeHash] };
+    await expect(verifyArbiterAttestation({ ...old.doc, sealingPublicKeyV2: v2, verdictPublicKeyPq: pq }, oldOptions)).rejects.toThrow(/does not bind/);
+    await expect(verifyArbiterAttestation({ ...old.doc, sealingPublicKeyV2: v2 }, oldOptions)).resolves.toMatchObject({ verdictPublicKeyPq: null });
+    expect(() => reportDataOf(sealingPublicKey, signer, null, pq)).toThrow(TypeError);
+  });
 
   it("accepts a quote that binds the keys, replays, and runs a published build", async () => {
     const { doc, verifyQuote } = build();

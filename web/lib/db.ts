@@ -171,6 +171,9 @@ export async function applyEvent(db: Db, id: string, event: TaskEvent, extra: Ev
 
 // ---------------------------------------------------------------- sealed boxes
 
+/** Who a box is sealed to (migration 0013): person-sealed boxes are deleted after a task finishes (lib/retention.ts). */
+export type BoxHolder = "arbiter" | "requester" | "worker";
+
 export interface BoxRow {
   id: string;
   task_id: string;
@@ -178,13 +181,15 @@ export interface BoxRow {
   attempt: number | null;
   recipient: string;
   body: string;
+  /** NULL only for older terms boxes that are not the arbiter's copy. */
+  holder: BoxHolder | null;
   created_at: number;
 }
 
-export async function addBox(db: Db, box: Omit<BoxRow, "created_at">): Promise<void> {
+export async function addBox(db: Db, box: Omit<BoxRow, "created_at" | "holder"> & { holder: BoxHolder }): Promise<void> {
   await db
-    .prepare("INSERT INTO boxes (id, task_id, kind, attempt, recipient, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .bind(box.id, box.task_id, box.kind, box.attempt, box.recipient, box.body, nowSeconds())
+    .prepare("INSERT INTO boxes (id, task_id, kind, attempt, recipient, body, holder, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(box.id, box.task_id, box.kind, box.attempt, box.recipient, box.body, box.holder, nowSeconds())
     .run();
 }
 

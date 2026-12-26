@@ -5,7 +5,8 @@
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { Icon } from "./Icon";
-import { ADDRESS_RE, type AddressScanAnswer, NOT_AN_AUDIT, SCAN_API_URL, parseAddressScan, resultHeading } from "@/lib/kestrel-scan";
+import { writeClipboard } from "@/lib/client/clipboard";
+import { ADDRESS_RE, type AddressScanAnswer, NOT_AN_AUDIT, SCAN_API_URL, SCAN_STEP_LABEL, parseAddressScan, resultHeading, sharePath } from "@/lib/kestrel-scan";
 
 const EXPLORER_ADDRESS = "https://robinhoodchain.blockscout.com/address/";
 
@@ -63,9 +64,12 @@ export function AddressScan() {
 function Answer({ address, answer }: { address: string; answer: AddressScanAnswer }) {
   if (!answer.ok) {
     return (
-      <div className="precheck-verify precheck-verify--fail" role="alert">
+      <div className="precheck-verify precheck-verify--fail precheck-verify--stack" role="alert">
+        {answer.step ? <p className="precheck-step">Could not check. Stopped at: {SCAN_STEP_LABEL[answer.step]}</p> : null}
         <p>{answer.text}</p>
-        <p className="hint">If you have the source, paste it in <Link href="/app/precheck">Pre-check</Link> and scan it there (free for holders, otherwise 0.10 USDG).</p>
+        {answer.nextStep ? <p><strong>What you can do:</strong> {answer.nextStep}</p> : null}
+        {answer.nextStep ? null : <p className="hint">If you have the source, paste it in <Link href="/app/precheck">Pre-check</Link> and scan it there (free for holders, otherwise 0.10 USDG).</p>}
+        {answer.shareId ? <ShareResult id={answer.shareId} /> : null}
       </div>
     );
   }
@@ -81,12 +85,32 @@ function Answer({ address, answer }: { address: string; answer: AddressScanAnswe
         <a href={`${EXPLORER_ADDRESS}${address}`} target="_blank" rel="noreferrer">{address}</a>. Kestrel tried {result.tried} candidate exploits
         {result.durationMs ? ` in ${(result.durationMs / 1000).toFixed(0)} s` : ""} on a fresh local copy set up by the scan, not on the live contract or its real state. A search by fixed patterns, not an AI opinion. {NOT_AN_AUDIT}
       </p>
+      {answer.shareId ? <ShareResult id={answer.shareId} /> : null}
       {result.exploitSource ? (
         <details>
           <summary>Show the exploit</summary>
           <pre className="sealed-view"><code>{result.exploitSource}</code></pre>
         </details>
       ) : null}
+    </div>
+  );
+}
+
+/** A link to this result's public page. The scan API gives one only for none found and could not check. */
+function ShareResult({ id }: { id: string }) {
+  const [copied, setCopied] = useState(false);
+  const url = typeof window === "undefined" ? sharePath(id) : `${window.location.origin}${sharePath(id)}`;
+  async function copy() {
+    if (await writeClipboard(url)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }
+  }
+  return (
+    <div className="share-result">
+      <a href={sharePath(id)} target="_blank" rel="noreferrer">Open the result page</a>
+      <button className="button button--outline chamfer button--small" type="button" onClick={copy}><Icon name="copy" size={16} />{copied ? "Copied" : "Copy link"}</button>
+      <span className="hint">Anyone with the link sees this result. Kept for 90 days.</span>
     </div>
   );
 }

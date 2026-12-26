@@ -14,9 +14,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Address, PrivateKeyAccount } from "viem";
-import { type AnySealedBox, type KeyPair, type TaskTerms, type XWingKeyPair, openAnyText, sealTo, sealingKeyFromSignature, sealingKeyMessage, sealingKeyV2FromSignature, signInMessage } from "@enclaus/core";
+import { type AnySealedBox, type KeyPair, type TaskTerms, type XWingKeyPair, findOwnBox, openAnyText, sealTo, sealingKeyFromSignature, sealingKeyMessage, sealingKeyV2FromSignature, sealingKeyV3FromSignature, signInMessage } from "@enclaus/core";
 
-type SealingKeys = { v1: KeyPair; v2: XWingKeyPair };
+/** v1 and v2 come from the signature alone (kept to open older boxes); v3 also needs the local secret. */
+type SealingKeys = { v1: KeyPair; v2: XWingKeyPair; v3: XWingKeyPair | null };
 import { type SearchInput, type SearchResult, searchExploit } from "./search.ts";
 import { DeployedLookupError, surfaceByAddress } from "./deployed.ts";
 
@@ -49,6 +50,11 @@ export interface AgentOptions {
   forkRpcUrl?: string;
   /** Blockscout API key to read a deployed contract's ABI (else SCAN_BLOCKSCOUT_API_KEY). */
   blockscoutKey?: string;
+  /**
+   * The local secret (32 bytes) mixed into the agent's v3 sealing key (agent-cli: .data/sealing-secret.txt).
+   * Without it the agent still works tasks sealed to its older key but requests no new ones.
+   */
+  sealingSecret?: Uint8Array;
   log?: (line: string) => void;
   /** Test seams. */
   fetchImpl?: typeof fetch;
@@ -64,7 +70,7 @@ class HttpError extends Error {
 }
 
 export class KestrelAgent {
-  private options: Required<Omit<AgentOptions, "fetchImpl" | "search" | "log" | "forkRpcUrl" | "blockscoutKey">> & Pick<AgentOptions, "log" | "forkRpcUrl" | "blockscoutKey">;
+  private options: Required<Omit<AgentOptions, "fetchImpl" | "search" | "log" | "forkRpcUrl" | "blockscoutKey" | "sealingSecret">> & Pick<AgentOptions, "log" | "forkRpcUrl" | "blockscoutKey" | "sealingSecret">;
   private fetchImpl: typeof fetch;
   private search: (input: SearchInput) => Promise<SearchResult>;
   private cookie: string | null = null;
@@ -97,11 +103,12 @@ export class KestrelAgent {
     return (await this.sealingKeys()).v1;
   }
 
-  /** Both sealing keys from the one signature: v1 (X25519) and v2 (X-Wing, hybrid post-quantum). */
+  /** The sealing keys from the one signature: v1 (X25519), v2 (X-Wing) and, with the local secret, v3 (X-Wing). */
   async sealingKeys(): Promise<SealingKeys> {
     if (!this.keys) {
       const signature = await this.options.account.signMessage({ message: sealingKeyMessage(this.address) });
-      this.keys = { v1: await sealingKeyFromSignature(signature), v2: await sealingKeyV2FromSignature(signature) };
+      const secret = this.options.sealingSecret;
+      this.keys = { v1: await sealingKeyFromSignature(signature), v2: await sealingKeyV2FromSignature(signature), v3: secret ? await sealingKeyV3FromSignature(signature, secret) : null };
     }
     return this.keys;
   }
@@ -165,13 +172,15 @@ export class KestrelAgent {
 
     const waiting = mine.filter((task) => task.state === "requested").length;
     let free = this.options.maxOpenRequests - waiting;
-    if (free > 0) {
+    // A request hands the requester our key to seal the terms to: v3 only, never the signature-only v2 key.
+    if (free > 0 && !key.v3) note("not requesting new tasks: no sealing secret (sealingSecret option)");
+    if (free > 0 && key.v3) {
       const open = (await this.api<{ tasks: PublicTask[] }>("/api/tasks?view=open")).tasks;
       for (const task of open) {
         if (free <= 0) break;
         if (task.requester.toLowerCase() === this.address.toLowerCase() || this.state.requested.includes(task.id)) continue;
         try {
-          await this.api(`/api/tasks/${task.id}/request`, { workerKey: key.v1.publicKey, workerKeyV2: key.v2.publicKey });
+          await this.api(`/api/tasks/${task.id}/request`, { workerKey: key.v1.publicKey, workerKeyV2: key.v3.publicKey });
           note(`${task.id}: requested (${task.bountyUsdg} USDG, "${task.summary}")`);
           free--;
         } catch (error) {
@@ -188,7 +197,7 @@ export class KestrelAgent {
     const attempt = task.attemptsUsed + 1;
     if (this.state.gaveUp[task.id] || this.state.submitted[`${task.id}:${attempt}`]) return;
     const detail = await this.api<{ boxes: { terms?: AnySealedBox[] } }>(`/api/tasks/${task.id}`);
-    const box = detail.boxes.terms?.find((b) => b.to === key.v2.keyId) ?? detail.boxes.terms?.find((b) => b.to === key.v1.publicKey);
+    const box = findOwnBox(detail.boxes.terms, key);
     if (!box) return this.giveUp(task.id, "no terms sealed to this agent's key", note);
     const terms = JSON.parse(await openAnyText(box, key, `task-terms:${task.id}`)) as TaskTerms;
     note(`${task.id}: searching (attempt ${attempt} of ${task.maxAttempts})`);

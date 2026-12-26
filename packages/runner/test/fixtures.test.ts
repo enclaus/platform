@@ -7,7 +7,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { Condition } from "@enclaus/core";
-import { checkTask } from "../src/index.ts";
+import { keccak256, toBytes } from "viem";
+import { checkTask, probeStorage } from "../src/index.ts";
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../fixtures");
 const CASES = ["reentrancy", "unprotected-init", "missing-access", "bonus-drain", "old-underflow"];
@@ -44,6 +45,46 @@ describe("edge cases", () => {
       exploitSource: "pragma solidity 0.8.24; contract Exploit { function run(address t) external { this is not solidity } }",
     });
     expect(verdict.outcome).toBe("invalid-exploit");
+  });
+
+  it("flag-flips reads a bool view: an open lock is condition-true, a guarded one false, an unlocked start invalid", { timeout: TIMEOUT }, async () => {
+    const lock = (guarded: boolean, startLocked = true) => `// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+contract Lock {
+    bool public locked = ${startLocked};
+    address public immutable keeper = msg.sender;
+    function open() external { ${guarded ? "require(msg.sender == keeper);" : ""} locked = false; }
+}
+contract Scenario {
+    Lock public immutable t = new Lock();
+    function target() external view returns (address) { return address(t); }
+}
+`;
+    const exploitSource = `// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+contract Exploit { function run(address target) external { (bool ok, ) = target.call(abi.encodeWithSignature("open()")); ok; } }
+`;
+    const condition: Condition = { template: "flag-flips", getter: "locked()", to: false };
+    const run = (source: string) => checkTask({ target: { kind: "source", source, scenarioEth: "0" }, condition, exploitSource });
+    expect((await run(lock(false))).outcome).toBe("condition-true");
+    expect((await run(lock(true))).outcome).toBe("condition-false");
+    expect((await run(lock(false, false))).outcome).toBe("invalid-task");
+  });
+
+  it("probeStorage reads the deployed target's storage words, slot 0 first", { timeout: TIMEOUT }, async () => {
+    const source = `// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+contract Box {
+    uint256 public count = 7;
+    bytes32 private secret = keccak256("enclaus-probe");
+}
+contract Scenario {
+    Box public immutable t = new Box();
+    function target() external view returns (address) { return address(t); }
+}
+`;
+    const words = await probeStorage(source, "0", 3);
+    expect(words.map((w) => BigInt(w))).toEqual([7n, BigInt(keccak256(toBytes("enclaus-probe"))), 0n]);
   });
 
   it("a task whose condition is already true at the start is invalid", { timeout: TIMEOUT }, async () => {

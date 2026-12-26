@@ -46,6 +46,17 @@ A request without code is refused before any payment is asked for. Code that doe
 
 Any x402 client library for EVM chains does steps 2 and 3 for you.
 
+### Paying from Base or Arbitrum
+
+The 402 also lists USDC on Base and USDC on Arbitrum, under the x402 `near-intents` scheme. NEAR Intents swaps it and delivers exactly the price, as USDG on Robinhood Chain, to the same `payTo`. Their swap and delivery fee is in the amount you send: about 0.18 USDC for a 0.10 USDG scan. Any part the swap does not use goes back to you.
+
+1. Pick the entry with `extra.assetDeliveryMethod` `"near-intents"` for your chain. Its `payTo` is `"x402:unresolved"` and its `amount` is only a guide.
+2. Send the request again with `PAYMENT-SIGNATURE` holding `{ resource, accepted: that entry, payload: { type: "quote", refundTo: your address } }`. A second 402 comes back with the quoted entry first: a single-use deposit address in `payTo`, the exact `amount` to send, `extra.refundDeadline` (about 5 minutes) and `extra.operationToken`. Keep that entry.
+3. Send one plain USDC transfer of that amount to that address on that chain.
+4. Send the request again with `{ resource, accepted: the quoted entry, payload: { transactionId } }`. While NEAR Intents has not delivered yet, the answer is 402 with `reason` `"settlement_pending"`: retry with the same payment every few seconds. Never pay a pending quote twice.
+
+The scan runs only after three checks: your transfer on its own chain, NEAR Intents' status, and the USDG arriving at `payTo` on Robinhood Chain. One deposit pays for one scan. If your code cannot be scanned, the payment is not used, and you can send it again with code that can. Settlement is not trustless: between your transfer and the delivery, NEAR Intents holds the funds. If they cannot swap them, they refund them to your `refundTo`, less their refund fee.
+
 ## Free scans for holders
 
 > **Not on yet** Free scans start once the Enclaus token exists. Until then every scan is paid, and `GET /v1` shows `freeScans: null`.
@@ -133,6 +144,10 @@ Errors carry `error` and `kind`, and none of them uses a scan from the quota:
 | 504 | `timeout` | The deadline was reached: `time limit reached, nothing charged` |
 | 503 | `fetch-failed` or none | The source could not be fetched, or the queue is full |
 | 429 | | The daily quota is used up |
+
+A could-not-check answer (any of the kinds above, and the compile refusals of `POST /v1/scan`) also has `step`, where the scan stopped (`lookup`, `flatten`, `compile`, `setup` or `search`), and `nextStep`, one sentence on what you can do about it, for example pasting the source with a Scenario. Show `nextStep` to your user as it is.
+
+A scan by address that found nothing, or could not check the contract, also has `shareId` and `shareUrl`: a public page for that one result (`https://enclaus.dev/app/scan/<shareId>`), kept for 90 days. Read the stored result as JSON with `GET /v1/scan-result/<shareId>` (404 when unknown or expired). A scan where an attack worked never gets a link and is never stored. A paid scan of pasted source gets no link either: its source stays private.
 
 With a partner key, every answer also has `partner` (`name`, `leftToday`, `perDay`).
 

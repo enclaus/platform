@@ -11,7 +11,10 @@ import { EnclausClient } from "@enclaus/sdk";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 const account = privateKeyToAccount(process.env.ENCLAUS_WORKER_KEY ?? generatePrivateKey());
-const enclaus = new EnclausClient({ account, baseUrl: process.env.ENCLAUS_URL ?? "http://localhost:4881" });
+// The sealing secret is mixed into the wallet's sealing key (created on first run, mode 600). Requesters
+// seal the terms to that key, so keep this file with the wallet key: without it you cannot open them.
+const sealingSecretFile = process.env.ENCLAUS_SEALING_SECRET_FILE ?? "./worker-sealing-secret.txt";
+const enclaus = new EnclausClient({ account, baseUrl: process.env.ENCLAUS_URL ?? "http://localhost:4881", sealingSecretFile });
 console.log(`worker ${account.address} on ${process.env.ENCLAUS_URL ?? "http://localhost:4881"}`);
 
 /**

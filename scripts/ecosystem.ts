@@ -67,6 +67,25 @@ function checkVerified(value: string | undefined): string | null {
 }
 
 /** Runs SQL through wrangler (from a temp file) and returns the rows of the last statement. */
+// Reads go through --command: with --remote, wrangler 4 runs --file as an import and answers with
+// run stats only ("Total queries executed"...), never the selected rows. The command is passed to
+// the shell inside double quotes, so a read may only hold characters that are safe there; every
+// value in our reads is a checked id or slug (checkId/checkSlug), so this never trips in practice.
+const SAFE_READ = /^SELECT [\w\s,.*='()<>-]+;$/;
+
+function d1Read<T>(statement: string): T[] {
+  if (!SAFE_READ.test(statement)) fail(`refusing to run a read with unexpected characters: ${statement}`);
+  const where = flag("local") ? "--local" : "--remote";
+  const out = execSync(`npx wrangler@4 d1 execute enclaus-db ${where} --json --command "${statement}"`, {
+    cwd: new URL("../web/", import.meta.url),
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const parsed = JSON.parse(out.slice(out.indexOf("["))) as { results?: T[] }[];
+  return parsed.at(-1)?.results ?? [];
+}
+
+// Writes go through --file, so values (escaped as SQL by sql()) never pass through the shell.
 function d1<T>(statements: string): T[] {
   const dir = mkdtempSync(join(tmpdir(), "enclaus-eco-"));
   const file = join(dir, "query.sql");
@@ -119,19 +138,19 @@ interface Row {
 const date = (seconds: number | null) => (seconds ? new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ") : "–");
 
 function findRequest(id: string): Row {
-  const [row] = d1<Row>(`SELECT * FROM ecosystem_requests WHERE id = ${sql(id)};`);
+  const [row] = d1Read<Row>(`SELECT * FROM ecosystem_requests WHERE id = ${sql(id)};`);
   if (!row) fail(`no request ${id}`);
   return row;
 }
 function findListing(slug: string): Row {
-  const [row] = d1<Row>(`SELECT * FROM ecosystem_requests WHERE slug = ${sql(slug)} AND status = 'approved';`);
+  const [row] = d1Read<Row>(`SELECT * FROM ecosystem_requests WHERE slug = ${sql(slug)} AND status = 'approved';`);
   if (!row) fail(`no approved listing ${slug}`);
   return row;
 }
 
 switch (command) {
   case "list": {
-    const rows = d1<Row>(`SELECT id, slug, name, category, website, status, created_at FROM ecosystem_requests ${flag("all") ? "" : "WHERE status = 'pending'"} ORDER BY created_at;`);
+    const rows = d1Read<Row>(`SELECT id, slug, name, category, website, status, created_at FROM ecosystem_requests ${flag("all") ? "" : "WHERE status = 'pending'"} ORDER BY created_at;`);
     if (rows.length === 0) console.log(flag("all") ? "No requests." : "No pending requests.");
     for (const row of rows) console.log(`${row.id}  ${row.status.padEnd(8)}  ${date(row.created_at)}  ${row.name} (${row.category})  ${row.website}${row.slug ? `  slug=${row.slug}` : ""}`);
     break;

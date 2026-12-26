@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { type TaskTerms, generateKeyPair, generateXWingKeyPair, openAnyText, openText, sealTo, verdictFromJson, verifyVerdict } from "@enclaus/core";
+import { type TaskTerms, generateKeyPair, generateXWingKeyPair, openAnyText, openText, sealTo, verdictFromJson, verifyVerdict, verifyVerdictPq } from "@enclaus/core";
 import type { Verdict as RunVerdict } from "@enclaus/runner";
 import { loadOrCreateKeys } from "../src/keys.ts";
 import { createArbiterService } from "../src/service.ts";
@@ -18,7 +18,7 @@ import { SettlementError, SettlementStore, checkAgreementForRecord } from "../sr
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../fixtures");
 const fixture = (name: string, file: string) => readFileSync(path.join(FIXTURES, name, file), "utf8");
 
-type Started = { url: string; close: () => Promise<void>; sealingPublicKey: string; sealingPublicKeyV2: string; signer: `0x${string}` };
+type Started = { url: string; close: () => Promise<void>; sealingPublicKey: string; sealingPublicKeyV2: string; verdictPublicKeyPq: string; signer: `0x${string}` };
 
 async function start(runCheck?: () => Promise<RunVerdict>, settlement?: { chainRpcUrl?: string }, accessToken?: string): Promise<Started & { settlements: SettlementStore }> {
   const dir = await mkdtemp(path.join(tmpdir(), "enclaus-arbiter-test-"));
@@ -32,6 +32,7 @@ async function start(runCheck?: () => Promise<RunVerdict>, settlement?: { chainR
     close: () => new Promise((resolve) => server.close(() => resolve())),
     sealingPublicKey: keys.sealingPublicKey,
     sealingPublicKeyV2: keys.sealingV2.publicKey,
+    verdictPublicKeyPq: keys.verdictPq.publicKey,
     signer: keys.signer.address,
     settlements,
   };
@@ -88,6 +89,11 @@ describe("arbiter service (stubbed runner)", () => {
     expect(verdict.outcome).toBe("condition-true");
     expect(verdict.mode).toBe("SIMULATED");
     expect(await verifyVerdict(verdict, body.signature, arbiter.signer)).toBe(true);
+    // The post-quantum signature, by the ML-DSA key /attestation publishes.
+    const attestation = await (await fetch(`${arbiter.url}/attestation`)).json();
+    expect(attestation.verdictPublicKeyPq).toBe(arbiter.verdictPublicKeyPq);
+    expect(verifyVerdictPq(verdict, body.pqSignature, attestation.verdictPublicKeyPq)).toBe(true);
+    expect(verifyVerdictPq({ ...verdict, outcome: "condition-false" }, body.pqSignature, attestation.verdictPublicKeyPq)).toBe(false);
     expect(JSON.parse(await openText(body.details, requester.privateKey, "verdict:t1:1")).message).toBe("stub");
   });
 
@@ -167,6 +173,7 @@ describe("arbiter service (stubbed runner)", () => {
     expect(second.keys.signer.address).toBe(first.keys.signer.address);
     expect(second.keys.sealingPublicKey).toBe(first.keys.sealingPublicKey);
     expect(second.keys.sealingV2.publicKey).toBe(first.keys.sealingV2.publicKey);
+    expect(second.keys.verdictPq.publicKey).toBe(first.keys.verdictPq.publicKey);
   });
 });
 

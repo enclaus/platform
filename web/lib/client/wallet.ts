@@ -1,7 +1,8 @@
 "use client";
 // The browser wallet (any EIP-1193 wallet), without a wallet library. Every transaction goes to
 // Robinhood Chain (4663): the wallet is asked to switch first, and refused if it cannot.
-import { type Address, type EIP1193Provider, type Hex, createPublicClient, createWalletClient, custom, defineChain } from "viem";
+import { type Address, type EIP1193Provider, type Hex, createPublicClient, createWalletClient, custom, defineChain, erc20Abi } from "viem";
+import { arbitrum, base } from "viem/chains";
 
 export const ROBINHOOD_CHAIN = defineChain({
   id: 4663,
@@ -57,6 +58,36 @@ export async function readOnRobinhood() {
     }
   }
   return createPublicClient({ chain: ROBINHOOD_CHAIN, transport: custom(ethereum) });
+}
+
+/**
+ * A top-up (lib/topup.ts): one USDC transfer on Base or Arbitrum to the NEAR Intents deposit address, from
+ * the signed-in wallet. Switches the wallet to that chain (adding it if needed) and waits for the receipt.
+ */
+export async function sendUsdcOn(expected: Address, chainId: 8453 | 42161, usdc: Address, to: Address, amount: bigint): Promise<Hex> {
+  const chain = chainId === base.id ? base : arbitrum;
+  const ethereum = provider();
+  const wallet = createWalletClient({ chain, transport: custom(ethereum) });
+  const [account] = await wallet.requestAddresses();
+  if (!account || account.toLowerCase() !== expected.toLowerCase()) throw new WalletError(`Your wallet is on ${account ?? "no account"}; switch it to the signed-in wallet ${expected}.`);
+  if ((await wallet.getChainId()) !== chain.id) {
+    try {
+      await wallet.switchChain({ id: chain.id });
+    } catch {
+      try {
+        await wallet.addChain({ chain });
+      } catch {
+        throw new WalletError(`Switch your wallet to ${chain.name} (chain id ${chain.id}).`);
+      }
+    }
+  }
+  const reader = createPublicClient({ chain, transport: custom(ethereum) });
+  const balance = await reader.readContract({ address: usdc, abi: erc20Abi, functionName: "balanceOf", args: [account] });
+  if (balance < amount) throw new WalletError(`This wallet holds ${Number(balance) / 1e6} USDC on ${chain.name}; the top-up needs ${Number(amount) / 1e6}.`);
+  const hash = await wallet.writeContract({ account, address: usdc, abi: erc20Abi, functionName: "transfer", args: [to, amount] });
+  const receipt = await reader.waitForTransactionReceipt({ hash, timeout: 180_000 });
+  if (receipt.status !== "success") throw new WalletError(`The USDC transfer failed on ${chain.name} (${hash}).`);
+  return hash;
 }
 
 /** A readable message for wallet and network errors. */

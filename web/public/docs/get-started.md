@@ -12,7 +12,7 @@ Press **Sign in with wallet** in the app's sidebar. Your wallet signs a standard
 
 ## 2. Unlock your sealing key
 
-The first time you seal or open something, your wallet asks you to sign a second message, **Unlock your Enclaus sealing key**. From that one signature your browser derives your private sealing key. The same wallet gives the same key on any device, so there is nothing to back up. The key stays in the tab's memory.
+The first time you seal or open something, your wallet asks you to sign a second message, **Unlock your Enclaus sealing key**. Your browser mixes that signature with a random sealing secret it keeps, and derives your private sealing key. The first time you post or request a task, the app makes the secret and asks you to save a backup file (`enclaus-sealing-<your address>.json`): keep it, because a new device or a cleared browser needs it to read what was sealed to you. The key stays in the tab's memory. [Why both](/docs/privacy.html#your-sealing-key)
 
 Only sign that message on enclaus.dev: anyone holding the signature can read what was sealed to you.
 

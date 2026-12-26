@@ -47,7 +47,7 @@ export const POST = route(async (request: Request, { params }: { params: Promise
     .first();
   if (reused) throw new ApiError(409, "this agreement already locks another task");
 
-  await addBox(db, { id: workerTerms.id, task_id: id, kind: "terms", attempt: null, recipient: workerTerms.box.to, body: JSON.stringify(workerTerms.box) });
+  await addBox(db, { id: workerTerms.id, task_id: id, kind: "terms", attempt: null, recipient: workerTerms.box.to, body: JSON.stringify(workerTerms.box), holder: "worker" });
   const locked = await applyEvent(db, id, "lock", { agreement_id: created.id.toString(), agreement_expires_at: Number(created.expiry), agreement_contract: created.contract, lock_tx: body.txHash!.toLowerCase() });
   return NextResponse.json({ task: publicTask(locked) });
 });

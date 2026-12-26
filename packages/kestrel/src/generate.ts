@@ -19,6 +19,12 @@ export interface Profile {
   repeat: number;
   /** Call this function again from receive() while the target still holds ETH (re-entrancy). */
   reentry: TargetFunction | null;
+  /**
+   * A word read from the target's storage: fixed-size bytes and integer arguments get it instead of
+   * the usual values (a password or key kept in a "private" variable is still public on chain).
+   * bytesN takes the word's first N bytes, as Solidity's bytesN(bytes32) conversion does.
+   */
+  word?: { slot: number; value: `0x${string}` };
 }
 
 const ADDRESS = { self: "address(this)", dead: "address(0xdEaD)", target: "t", holder: "address(this)" };
@@ -33,10 +39,21 @@ const MAX_REENTRY_DEPTH = 30;
 function argument(type: string, profile: Profile, addressIndex: number): string {
   if (type === "address") return profile.address === "holder" && addressIndex === 0 ? `address(${SCENARIO_ADDRESS})` : ADDRESS[profile.address];
   if (type === "bool") return "true";
-  if (type === "bytes32") return "bytes32(uint256(1))";
   if (type === "bytes") return 'bytes("")';
   if (type === "string") return 'string("")';
-  if (type.startsWith("uint")) return `${type}(${AMOUNT[profile.amount]})`;
+  if (profile.word) {
+    const word = `bytes32(${profile.word.value})`;
+    if (type === "bytes32") return word;
+    if (/^bytes\d+$/.test(type)) return `${type}(${word})`;
+    if (type.startsWith("uint")) return `${type === "uint" ? "uint256" : type}(uint256(${word}))`;
+    if (type.startsWith("int")) return `${type === "int" ? "int256" : type}(int256(uint256(${word})))`;
+  }
+  // bytesN: the value 1 in the low byte, the same as bytes32(uint256(1)) for bytes32.
+  const fixed = /^bytes(\d+)$/.exec(type);
+  if (fixed) return `${type}(uint${Number(fixed[1]) * 8}(1))`;
+  // Through the 256-bit type first: a narrow type cannot hold 1 ether as a literal, but an explicit
+  // conversion from uint256 compiles and keeps the low bits.
+  if (type.startsWith("uint")) return type === "uint" || type === "uint256" ? `uint256(${AMOUNT[profile.amount]})` : `${type}(uint256(${AMOUNT[profile.amount]}))`;
   if (type.startsWith("int")) return `${type}(int256(${AMOUNT[profile.amount]}))`;
   throw new Error(`unsupported input type ${type}`);
 }
@@ -48,7 +65,7 @@ export function callData(fn: TargetFunction, profile: Profile): string {
 }
 
 export function profileLabel(profile: Profile): string {
-  return `address=${profile.address} amount=${profile.amount} value=${profile.value} repeat=${profile.repeat}${profile.reentry ? ` reentry=${profile.reentry.signature}` : ""}`;
+  return `address=${profile.address} amount=${profile.amount} value=${profile.value} repeat=${profile.repeat}${profile.reentry ? ` reentry=${profile.reentry.signature}` : ""}${profile.word ? ` storage=slot${profile.word.slot}` : ""}`;
 }
 
 export function generateExploit(functions: TargetFunction[], profile: Profile): string {

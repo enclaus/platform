@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { candidateProfiles, callData, functionsFromAbi, generateExploit } from "../src/index.ts";
+import { candidateProfiles, callData, functionsFromAbi, generateExploit, profileLabel, storageProfiles, takesSignature } from "../src/index.ts";
 
 const abi = [
   { type: "function", name: "deposit", stateMutability: "payable", inputs: [], outputs: [] },
@@ -16,6 +16,61 @@ describe("functionsFromAbi", () => {
     expect(fns.map((f) => f.signature)).toEqual(["deposit()", "withdraw(uint256)", "setOwner(address)"]);
     expect(fns[0].payable).toBe(true);
     expect(fns[1].selector).toBe("0x2e1a7d4d");
+  });
+});
+
+describe("fixed-size bytes and narrow integers (Solidity 0.8 cases, 2026-12-20)", () => {
+  const typed = [
+    { type: "function", name: "enter", stateMutability: "nonpayable", inputs: [{ type: "bytes8" }], outputs: [] },
+    { type: "function", name: "route", stateMutability: "nonpayable", inputs: [{ type: "bytes4" }, { type: "uint96" }, { type: "int24" }, { type: "uint8" }], outputs: [] },
+    { type: "function", name: "bad", stateMutability: "nonpayable", inputs: [{ type: "bytes33" }], outputs: [] },
+    { type: "function", name: "odd", stateMutability: "nonpayable", inputs: [{ type: "uint7" }], outputs: [] },
+  ];
+
+  it("keeps bytes1-bytes32 and every 8-bit integer width, and nothing that is not a Solidity type", () => {
+    expect(functionsFromAbi(typed, "Gate").map((f) => f.signature)).toEqual(["enter(bytes8)", "route(bytes4,uint96,int24,uint8)"]);
+  });
+
+  it("fills them with values that compile: bytesN from a same-size uint, narrow ints through 256 bits", () => {
+    const [enter, route] = functionsFromAbi(typed, "Gate");
+    const profile = { address: "self", amount: "ether", value: "none", repeat: 1, reentry: null } as const;
+    expect(callData(enter, profile)).toBe('abi.encodeWithSignature("enter(bytes8)", bytes8(uint64(1)))');
+    expect(callData(route, profile)).toBe('abi.encodeWithSignature("route(bytes4,uint96,int24,uint8)", bytes4(uint32(1)), uint96(uint256(1 ether)), int24(int256(1 ether)), uint8(uint256(1 ether)))');
+  });
+});
+
+describe("storage-word candidates (2026-12-20)", () => {
+  const typed = [
+    { type: "function", name: "unlock", stateMutability: "nonpayable", inputs: [{ type: "bytes32" }, { type: "bytes16" }, { type: "uint8" }, { type: "int24" }, { type: "address" }], outputs: [] },
+  ];
+
+  it("fills fixed bytes and integers from the storage word, bytesN from its first bytes", () => {
+    const [unlock] = functionsFromAbi(typed, "Lock");
+    const value = `0x${"ab".repeat(32)}` as const;
+    const profile = { address: "self", amount: "one", value: "tiny", repeat: 1, reentry: null, word: { slot: 5, value } } as const;
+    const w = `bytes32(${value})`;
+    expect(callData(unlock, profile)).toBe(`abi.encodeWithSignature("unlock(bytes32,bytes16,uint8,int24,address)", ${w}, bytes16(${w}), uint8(uint256(${w})), int24(int256(uint256(${w}))), address(this))`);
+    expect(profileLabel(profile)).toContain("storage=slot5");
+  });
+
+  it("does not probe storage for signature arguments: permit, or uint8 v, bytes32 r, bytes32 s", async () => {
+    const sig = functionsFromAbi([
+      { type: "function", name: "permit", stateMutability: "nonpayable", inputs: [{ type: "address" }, { type: "address" }, { type: "uint256" }, { type: "uint256" }, { type: "uint8" }, { type: "bytes32" }, { type: "bytes32" }], outputs: [] },
+      { type: "function", name: "executeSigned", stateMutability: "nonpayable", inputs: [{ type: "address" }, { type: "uint8" }, { type: "bytes32" }, { type: "bytes32" }], outputs: [] },
+    ], "Token");
+    expect(sig.map(takesSignature)).toEqual([true, true]);
+    expect(await storageProfiles({ source: "contract X {}", condition: { template: "role-taken", getter: "owner()" } }, sig)).toEqual([]);
+    const [unlock] = functionsFromAbi(typed, "Lock");
+    expect(takesSignature(unlock)).toBe(false);
+  });
+
+  it("reads no storage without a fixed-bytes input, without a source, or on a fork", async () => {
+    const plainFns = functionsFromAbi(abi, "Vault");
+    const [unlock] = functionsFromAbi(typed, "Lock");
+    const condition = { template: "role-taken", getter: "owner()" } as const;
+    expect(await storageProfiles({ source: "contract X {}", condition }, plainFns)).toEqual([]);
+    expect(await storageProfiles({ condition }, [unlock])).toEqual([]);
+    expect(await storageProfiles({ source: "contract X {}", condition, forkTarget: { rpcUrl: "http://127.0.0.1:1", blockNumber: 1n, address: "0x0000000000000000000000000000000000000001" } }, [unlock])).toEqual([]);
   });
 });
 

@@ -5,12 +5,18 @@
 // Configuration (environment of the MCP client's server entry):
 //   ENCLAUS_PRIVATE_KEY  0x… key of the agent's wallet (an ordinary wallet, not a smart account)
 //   ENCLAUS_KEY_FILE     or a file holding that key (preferred: keeps it out of client configs)
+//   ENCLAUS_SEALING_SECRET_FILE  the local secret mixed into this wallet's sealing key (32 random bytes,
+//                        hex, or the browser's enclaus-sealing-<address>.json backup). Default with a key
+//                        file: <ENCLAUS_KEY_FILE>.sealing, created on first use (mode 600). With
+//                        ENCLAUS_PRIVATE_KEY and no secret file, posting and requesting tasks are refused.
 //   ENCLAUS_MAX_BOUNTY   largest bounty this server will lock per task, USDG (default 5, at most 50)
 //   ENCLAUS_URL          default https://enclaus.dev
 //   ENCLAUS_RPC_URL      Robinhood Chain RPC, default https://rpc.mainnet.chain.robinhood.com
 //   ENCLAUS_PARTNER_KEY  optional Kestrel partner key: enclaus_check_contract uses your own daily quota instead of the free per-IP limit
+//   ENCLAUS_MAX_SCAN_PAYMENT  most this server pays for one paid scan, in USDG or USDC (default 0.50)
+//   ENCLAUS_BASE_RPC_URL / ENCLAUS_ARBITRUM_RPC_URL  RPCs for paying a scan from Base or Arbitrum (default publicnode)
 //
-// Money safety: tools that send transactions (lock, refund) work in two calls. The first returns
+// Money safety: tools that send transactions or sign payments (lock, refund, paid scan) work in two calls. The first returns
 // a plain summary and a confirmId; only a second call with that confirmId sends anything, within
 // 10 minutes. Every escrow transaction is checked by the SDK before signing. The key is never a
 // tool argument and never appears in any output.
@@ -21,7 +27,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { formatEther, formatUnits } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
-import { EnclausClient, type LockPlan, type Measure, PILOT_MAX_BOUNTY_USDG, v4PositionLiquiditySlot } from "@enclaus/sdk";
+import { EnclausClient, type LockPlan, type Measure, PILOT_MAX_BOUNTY_USDG, type PaidScanOutcome, type ScanQuote, v4PositionLiquiditySlot } from "@enclaus/sdk";
 
 const VERSION = "0.12.0";
 
@@ -33,6 +39,12 @@ const SCAN_LIMITS = [
   "Only verified contracts can be checked by address (single or multi-file); a few that need viaIR or a complex setup still come back could-not-check.",
 ];
 
+/** For the approval check: the scan looks at the spender's own funds and roles, not at what it can do with an allowance. */
+const APPROVAL_LIMITS = [
+  "This scan does not test whether the spender can misuse an allowance you give it. Approve only the amount you need, and revoke it when you are done.",
+  ...SCAN_LIMITS,
+];
+
 function loadKey(): `0x${string}` {
   const raw = (process.env.ENCLAUS_PRIVATE_KEY ?? (process.env.ENCLAUS_KEY_FILE ? readFileSync(process.env.ENCLAUS_KEY_FILE, "utf8") : "")).trim();
   if (!/^0x[0-9a-fA-F]{64}$/.test(raw)) {
@@ -42,10 +54,42 @@ function loadKey(): `0x${string}` {
 }
 
 const maxBounty = Math.min(Number(process.env.ENCLAUS_MAX_BOUNTY ?? 5), Number(PILOT_MAX_BOUNTY_USDG));
-const client = new EnclausClient({ account: privateKeyToAccount(loadKey()), baseUrl: process.env.ENCLAUS_URL, rpcUrl: process.env.ENCLAUS_RPC_URL, partnerKey: process.env.ENCLAUS_PARTNER_KEY });
+
+/**
+ * Where the sealing secret lives: ENCLAUS_SEALING_SECRET_FILE, else next to the key file. With the key in
+ * ENCLAUS_PRIVATE_KEY there is no safe default place, so none: the SDK then refuses to seal anything new
+ * to this wallet (and its error names ENCLAUS_SEALING_SECRET_FILE) instead of using the signature-only key.
+ */
+function sealingSecretFile(): string | undefined {
+  const explicit = process.env.ENCLAUS_SEALING_SECRET_FILE?.trim();
+  if (explicit) return explicit;
+  if (!process.env.ENCLAUS_PRIVATE_KEY && process.env.ENCLAUS_KEY_FILE) return `${process.env.ENCLAUS_KEY_FILE}.sealing`;
+  return undefined;
+}
+
+const client = new EnclausClient({
+  account: privateKeyToAccount(loadKey()),
+  baseUrl: process.env.ENCLAUS_URL,
+  rpcUrl: process.env.ENCLAUS_RPC_URL,
+  partnerKey: process.env.ENCLAUS_PARTNER_KEY,
+  originRpcUrls: { base: process.env.ENCLAUS_BASE_RPC_URL || undefined, arbitrum: process.env.ENCLAUS_ARBITRUM_RPC_URL || undefined },
+  sealingSecretFile: sealingSecretFile(),
+  // stdout carries the MCP protocol: notices go to stderr.
+  onNotice: (message) => process.stderr.write(`${message}\n`),
+});
+/** Most one paid scan may cost, atomic units (6 decimals for USDG and USDC). */
+const maxScanPayment = BigInt(Math.round(Math.min(Number(process.env.ENCLAUS_MAX_SCAN_PAYMENT ?? 0.5), 5) * 1e6));
 
 /** Pending money actions, by confirmId. */
-const pending = new Map<string, { kind: "lock"; plan: LockPlan; expires: number } | { kind: "refund"; taskId: string; expires: number }>();
+const pending = new Map<string, { kind: "lock"; plan: LockPlan; expires: number } | { kind: "refund"; taskId: string; expires: number } | { kind: "scan"; quote: ScanQuote; expires: number }>();
+/** Paid scans still waiting for NEAR Intents to deliver, by scanId. Kept until finished (never paid twice). */
+const unfinishedScans = new Map<string, Extract<PaidScanOutcome, { status: "pending" }>["resume"]>();
+const scanReply = (outcome: PaidScanOutcome) => {
+  if (outcome.status === "done") return { status: "done", result: outcome.result, payment: outcome.payment, limits: SCAN_LIMITS };
+  const scanId = newConfirmId();
+  unfinishedScans.set(scanId, outcome.resume);
+  return { status: "pending", scanId, paidWith: outcome.resume.transactionId, next: "Paid, but NEAR Intents has not delivered yet. Call enclaus_paid_scan_status with this scanId in a minute. Do NOT pay again.", resume: outcome.resume };
+};
 const newConfirmId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 type Content = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -113,10 +157,22 @@ server.registerTool(
   "enclaus_verify_arbiter",
   {
     title: "Verify the arbiter enclave",
-    description: "Checks, on this machine, that the arbiter runs in a genuine Intel TDX enclave: Intel's signature on the quote, both arbiter keys bound in it, the event log replayed, and a build listed in the public repo. Tasks and exploits are only ever sealed to an arbiter that passes this.",
+    description: "Checks, on this machine, that the arbiter runs in a genuine Intel TDX enclave: Intel's signature on the quote, the arbiter's keys bound in it (sealing keys, signer and, from arbiter 0.6.0, the ML-DSA-65 verdict key), the event log replayed, and a build listed in the public repo. Tasks and exploits are only ever sealed to an arbiter that passes this.",
     annotations: { readOnlyHint: true },
   },
   tool(async () => client.verifyArbiter()),
+);
+
+server.registerTool(
+  "enclaus_verify_verdict",
+  {
+    title: "Verify a signed verdict",
+    description:
+      "Checks one recorded attempt's verdict on this machine: the EIP-712 signature by the arbiter's signer and, from arbiter 0.6.0, the ML-DSA-65 (post-quantum) signature by the key the enclave quote binds. postQuantum is null for verdicts from an older arbiter. Payouts still rest on the classical signature and chain transactions; the PQ signature is long-term evidence.",
+    inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/), attempt: z.number().int().min(1) },
+    annotations: { readOnlyHint: true },
+  },
+  tool(async ({ taskId, attempt }: { taskId: string; attempt: number }) => client.verifyAttempt(taskId, attempt)),
 );
 
 server.registerTool(
@@ -131,6 +187,62 @@ server.registerTool(
     },
   },
   tool(async ({ source, scenarioEth }) => client.freeScan({ source, scenarioEth })),
+);
+
+server.registerTool(
+  "enclaus_paid_scan",
+  {
+    title: "Paid Kestrel scan (0.10 USDG, or USDC from Base or Arbitrum)",
+    description:
+      "Scans one Solidity contract with Kestrel for 0.10 USDG. Two calls. Without confirmId: returns what it costs and a confirmId; nothing is signed or sent. pay \"usdg\" signs a 0.10 USDG authorization on Robinhood Chain (no gas). pay \"base\" or \"arbitrum\" pays in USDC there: NEAR Intents delivers the USDG, their fee is in the price (about 0.18 USDC for a 0.10 scan), the wallet needs a little ETH on that chain for gas, and the quote is valid for about 4 minutes. With confirmId: pays and returns the scan. Charged per scan, found or not. Refused above ENCLAUS_MAX_SCAN_PAYMENT. Not an audit; scans run on Enclaus's server, not in an enclave.",
+    inputSchema: {
+      source: z.string().min(1).max(100_000).optional().describe("The Solidity code to scan (first call)"),
+      scenarioEth: z.string().optional().describe("ETH to send the Scenario on deploy (first call, optional)"),
+      pay: z.enum(["usdg", "base", "arbitrum"]).optional().describe("How to pay (first call, default usdg)"),
+      confirmId: z.string().optional().describe("From the first call: pays and scans"),
+    },
+  },
+  tool(async ({ source, scenarioEth, pay, confirmId }: { source?: string; scenarioEth?: string; pay?: "usdg" | "base" | "arbitrum"; confirmId?: string }) => {
+    if (confirmId) {
+      const entry = pending.get(confirmId);
+      if (!entry || entry.kind !== "scan" || entry.expires < Date.now()) throw new Error("unknown or expired confirmId; call enclaus_paid_scan without confirmId for a new price");
+      pending.delete(confirmId);
+      return scanReply(await client.payScan(entry.quote, { maxAmount: maxScanPayment, waitMs: 120_000 }));
+    }
+    if (!source) throw new Error("source is required");
+    const quote = await client.quotePaidScan({ source, scenarioEth }, pay ?? "usdg");
+    const amount = formatUnits(BigInt(quote.amount), 6);
+    if (BigInt(quote.amount) > maxScanPayment) throw new Error(`this scan costs ${amount} ${quote.label}, above ENCLAUS_MAX_SCAN_PAYMENT (${formatUnits(maxScanPayment, 6)})`);
+    const id = newConfirmId();
+    // A cross-chain quote's deposit window is about 5 minutes; keep a margin for the transfer.
+    const expires = quote.depositBy ? Math.min(Date.now() + 10 * 60_000, Date.parse(quote.depositBy) - 60_000) : Date.now() + 10 * 60_000;
+    pending.set(id, { kind: "scan", quote, expires });
+    return {
+      summary: `One Kestrel scan: pay ${amount} ${quote.label}${quote.pay === "usdg" ? "" : `, delivered to Enclaus as ${formatUnits(BigInt(quote.priceUsdg), 6)} USDG on Robinhood Chain by NEAR Intents (any unused amount comes back to this wallet)`}. Charged per scan, found or not.`,
+      confirmId: id,
+      confirmBy: new Date(expires).toISOString(),
+      next: "Call enclaus_paid_scan again with this confirmId to pay and scan.",
+    };
+  }),
+);
+
+server.registerTool(
+  "enclaus_paid_scan_status",
+  {
+    title: "Finish a paid scan that was still pending",
+    description: "For a cross-chain paid scan that came back pending: checks again whether NEAR Intents has delivered and, once it has, returns the scan. Never pays again.",
+    inputSchema: { scanId: z.string() },
+  },
+  tool(async ({ scanId }: { scanId: string }) => {
+    const resume = unfinishedScans.get(scanId);
+    if (!resume) throw new Error("unknown scanId (this server keeps them only while it runs; the resume value from the first answer works with the SDK's resumePaidScan)");
+    const outcome = await client.resumePaidScan(resume, 60_000);
+    if (outcome.status === "done") {
+      unfinishedScans.delete(scanId);
+      return { status: "done", result: outcome.result, payment: outcome.payment, limits: SCAN_LIMITS };
+    }
+    return { status: "pending", scanId, next: "Still not delivered. Try again in a minute. Do NOT pay again." };
+  }),
 );
 
 server.registerTool(
@@ -167,7 +279,7 @@ server.registerTool(
   {
     title: "Check a spender before you approve a token",
     description:
-      "Before this agent approves an ERC-20 token to a spender contract on Robinhood Chain, call this with the token and spender addresses. Free and read-only — it never sends a transaction. It does two things: (1) Kestrel fetches the spender's verified source and tries real exploits on a fresh chain, and (2) it reads what this wallet (or `owner`) has ALREADY approved to that spender, flagging any unlimited allowance still open. An unlimited approval to the wrong spender is a common way agent wallets get drained. `spenderVerdict` is `exploit-found` (treat the spender as unsafe), `none-found` (nothing this pass — NOT proof it is safe) or `could-not-check`. ALWAYS read `limits`.",
+      "Before this agent approves an ERC-20 token to a spender contract on Robinhood Chain, call this with the token and spender addresses. Free and read-only — it never sends a transaction. It does two things: (1) Kestrel fetches the spender's verified source and tries real exploits on a fresh chain, and (2) it reads what this wallet (or `owner`) has ALREADY approved to that spender, flagging any unlimited allowance still open. An unlimited approval to the wrong spender is a common way agent wallets get drained. `spenderVerdict` is `exploit-found` (treat the spender as unsafe), `none-found` (nothing this pass — NOT proof it is safe) or `could-not-check`. The scan does not test whether the spender can misuse an allowance you give it, so approve only the amount you need and revoke it after use. ALWAYS read `limits`.",
     inputSchema: {
       token: z.string().regex(/^0x[0-9a-fA-F]{40}$/).describe("The ERC-20 token address"),
       spender: z.string().regex(/^0x[0-9a-fA-F]{40}$/).describe("The contract the token would be approved to"),
@@ -200,7 +312,7 @@ server.registerTool(
       candidatesTried: scan.checked ? scan.tried : 0,
       exploitCalls: scan.checked && scan.found ? scan.functionsUsed : [],
       reason: scan.reason,
-      limits: SCAN_LIMITS,
+      limits: APPROVAL_LIMITS,
     };
   }),
 );

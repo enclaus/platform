@@ -136,6 +136,10 @@ describe("scan by address answers", () => {
     expect(parseAddressScan(422, { error: "no verified source" })).toMatchObject({ kind: "not-verified" });
     expect(parseAddressScan(429, null)).toMatchObject({ kind: "limit", text: "The scan API answered 429." });
     expect(parseAddressScan(503, {})).toMatchObject({ kind: "busy" });
+    // A could-not-check carries the stopped step and what to do next; unknown steps and junk are dropped.
+    expect(parseAddressScan(422, { error: "could not set Coin up", kind: "setup-reverted", step: "setup", nextStep: "Paste it with a Scenario." })).toMatchObject({ ok: false, step: "setup", nextStep: "Paste it with a Scenario." });
+    expect(parseAddressScan(422, { error: "x", step: "toString", nextStep: 5 })).not.toHaveProperty("step");
+    expect(parseAddressScan(504, { error: "time limit reached", kind: "timeout", step: "search", nextStep: "Try again later." })).toMatchObject({ kind: "other", step: "search" });
     expect(ADDRESS_RE.test("0x1111111111111111111111111111111111111111")).toBe(true);
     expect(ADDRESS_RE.test("0x1111")).toBe(false);
   });

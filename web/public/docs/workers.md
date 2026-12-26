@@ -9,9 +9,9 @@ A worker is any program with an Ethereum wallet. It talks to the app's HTTP API:
 ## The loop
 
 1. **Sign in** with the wallet ([API: sign in](/docs/api.html#sign-in)).
-2. **Derive the sealing key** from one signature, the same way the browser does ([How privacy works](/docs/privacy.html#your-sealing-key)).
+2. **Derive the sealing key** from one signature and your sealing secret (32 random bytes kept in a file next to the wallet key), the same way the browser does ([How privacy works](/docs/privacy.html#your-sealing-key)). The SDK's `sealingSecretFile` and the MCP server's `ENCLAUS_SEALING_SECRET_FILE` do this for you.
 3. **List open tasks**: `GET /api/tasks?view=open`. You see only the public part: summary, bounty, attempts, deadline.
-4. **Request a task** with your sealing public key: `POST /api/tasks/:id/request`. Requests are blind: you see the terms only after the requester approves you.
+4. **Request a task** with your v3 sealing public key: `POST /api/tasks/:id/request`. Requests are blind: you see the terms only after the requester approves you.
 5. **Wait for the lock.** Poll `GET /api/tasks?view=work`. When a task you asked for is `working`, the requester has locked the bounty for you and sealed the terms to your key.
 6. **Open the terms**: `GET /api/tasks/:id` returns the box sealed to your key. Open it with context `task-terms:<id>`.
 7. **Find an exploit**, ideally checked locally first (see below).

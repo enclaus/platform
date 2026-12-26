@@ -5,9 +5,10 @@
 // Which tasks get a page: paid tasks posted by one of Enclaus's public wallets (PROOF_REQUESTERS,
 // listed on /docs/verify). Other requesters may not want their task showcased; an opt-in comes later.
 import { type Address, type Hex, getAddress, recoverTypedDataAddress } from "viem";
-import { type Verdict, verdictFromJson, verdictTypedData } from "@enclaus/core";
+import { type Verdict, verdictFromJson, verdictTypedData, verifyVerdictPq } from "@enclaus/core";
 import type { Db, TaskRow } from "./db";
 import { getTask } from "./db";
+import { verifiedVerdictKeyPq } from "./enclave";
 
 /** Requester wallets whose paid tasks get a public proof page. Public Enclaus wallets only. */
 export const PROOF_REQUESTERS: Address[] = [
@@ -29,6 +30,8 @@ export interface AttemptRow {
   outcome: string | null;
   verdict_json: string | null;
   signature: string | null;
+  /** ML-DSA-65 signature (hex), arbiter 0.6.0 and later. */
+  pq_signature?: string | null;
   created_at: number;
 }
 
@@ -51,6 +54,11 @@ export interface TaskProof {
   signer: { address: Address; label: string | null; enclave: boolean };
   /** The verdict's commitment equals the task's commitment (the one the escrow agreement holds). */
   commitmentMatches: boolean;
+  /**
+   * The post-quantum signature, when the verdict has one. `valid` is checked against the ML-DSA key of
+   * the last attestation this app verified (null when no such key is known yet).
+   */
+  pq: { signature: string; publicKey: string | null; valid: boolean | null } | null;
 }
 
 export function proofEligible(task: TaskRow): boolean {
@@ -58,7 +66,7 @@ export function proofEligible(task: TaskRow): boolean {
 }
 
 /** Builds the proof from the stored rows, or null when the task has no public proof. */
-export async function buildProof(task: TaskRow, attempt: AttemptRow | null): Promise<TaskProof | null> {
+export async function buildProof(task: TaskRow, attempt: AttemptRow | null, verdictKeyPq: string | null = null): Promise<TaskProof | null> {
   if (!proofEligible(task) || !attempt?.verdict_json || !attempt.signature || attempt.outcome !== "condition-true") return null;
   if (!task.worker || !task.agreement_id || !task.lock_tx || !task.release_tx) return null;
   const json = JSON.parse(attempt.verdict_json) as TaskProof["verdict"];
@@ -88,6 +96,13 @@ export async function buildProof(task: TaskRow, attempt: AttemptRow | null): Pro
     maxAttempts: task.max_attempts,
     signer: { address: recovered, label: known?.label ?? null, enclave: known?.enclave ?? false },
     commitmentMatches: json.commitment.toLowerCase() === task.commitment.toLowerCase(),
+    pq: attempt.pq_signature
+      ? {
+          signature: attempt.pq_signature,
+          publicKey: verdictKeyPq,
+          valid: verdictKeyPq ? verifyVerdictPq(verdictFromJson(json), attempt.pq_signature, verdictKeyPq) : null,
+        }
+      : null,
   };
 }
 
@@ -96,10 +111,10 @@ export async function taskProof(db: Db, id: string): Promise<TaskProof | null> {
   const task = await getTask(db, id);
   if (!task || !proofEligible(task) || task.winning_attempt === null) return null;
   const attempt = await db
-    .prepare("SELECT attempt, worker, outcome, verdict_json, signature, created_at FROM attempts WHERE task_id = ? AND attempt = ?")
+    .prepare("SELECT attempt, worker, outcome, verdict_json, signature, pq_signature, created_at FROM attempts WHERE task_id = ? AND attempt = ?")
     .bind(id, task.winning_attempt)
     .first<AttemptRow>();
-  return buildProof(task, attempt);
+  return buildProof(task, attempt, attempt?.pq_signature ? await verifiedVerdictKeyPq(db) : null);
 }
 
 /** Task ids that have a proof page, for links from /stats. */

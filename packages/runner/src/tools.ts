@@ -74,6 +74,13 @@ export interface ChainOptions {
   timestamp: number;
   fork?: { rpcUrl: string; blockNumber: bigint };
   startTimeoutMs?: number;
+  /**
+   * Scans only: lift the 24 KB contract and 48 KB initcode limits. A scan builds without the optimizer,
+   * so a large live contract (a router, EntryPoint, a position manager) that fits on chain as deployed
+   * (optimized) is too big here and its Scenario reverts. Lifting the limit changes nothing else a
+   * contract can do. The arbiter never sets it.
+   */
+  noCodeSizeLimit?: boolean;
 }
 
 /** Starts a throwaway anvil chain on a free port and waits until it answers. */
@@ -88,6 +95,7 @@ export async function startChain(options: ChainOptions): Promise<LocalChain> {
     "--gas-limit", "30000000",
     "--silent",
   ];
+  if (options.noCodeSizeLimit) args.push("--disable-code-size-limit");
   if (options.fork) {
     args.push("--fork-url", options.fork.rpcUrl, "--fork-block-number", options.fork.blockNumber.toString());
   } else {

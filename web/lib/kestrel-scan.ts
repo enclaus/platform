@@ -170,8 +170,35 @@ export const NOT_AN_AUDIT = "A scan is not an audit: finding nothing does not pr
 export const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
 export type AddressScanAnswer =
-  | { ok: true; result: ScanResult; contractName: string; compiler: string }
-  | { ok: false; text: string; kind: "multi-file" | "not-verified" | "limit" | "busy" | "other" };
+  | { ok: true; result: ScanResult; contractName: string; compiler: string; shareId?: string }
+  | ({ ok: false; text: string; kind: "multi-file" | "not-verified" | "limit" | "busy" | "other"; shareId?: string } & CouldNotCheck);
+
+/** Id of a shared result (scan API: 16 random bytes, base64url). The page builds its own link from it. */
+export const SHARE_ID_RE = /^[A-Za-z0-9_-]{22}$/;
+const shareIdOf = (v: Record<string, unknown>) => (typeof v.shareId === "string" && SHARE_ID_RE.test(v.shareId) ? { shareId: v.shareId } : {});
+/** Path of the public page for a shared result. */
+export const sharePath = (id: string) => `/app/scan/${id}`;
+
+/** Which step of a scan stopped and what to do next, as the scan API sends them on a could-not-check answer. */
+export type CouldNotCheck = { step?: ScanStep; nextStep?: string };
+export type ScanStep = "lookup" | "flatten" | "compile" | "setup" | "search";
+
+export const SCAN_STEP_LABEL: Record<ScanStep, string> = {
+  lookup: "Fetching the verified source",
+  flatten: "Joining the source files into one",
+  compile: "Compiling",
+  setup: "Deploying it on a fresh local chain",
+  search: "Trying candidate exploits",
+};
+
+/** Reads step and nextStep from an error body, dropping anything unknown or oversized. */
+export function couldNotCheckOf(body: unknown): CouldNotCheck {
+  const v = (body ?? {}) as Record<string, unknown>;
+  const out: CouldNotCheck = {};
+  if (typeof v.step === "string" && Object.hasOwn(SCAN_STEP_LABEL, v.step)) out.step = v.step as ScanStep;
+  if (typeof v.nextStep === "string" && v.nextStep.length > 0) out.nextStep = v.nextStep.slice(0, 400);
+  return out;
+}
 
 /** Reads the scan API's answer to GET /v1/scan-address/<address> into something the page can show. */
 export function parseAddressScan(status: number, body: unknown): AddressScanAnswer {
@@ -180,10 +207,49 @@ export function parseAddressScan(status: number, body: unknown): AddressScanAnsw
   if (status === 200) {
     const result = parseScanResult(body);
     if (!result) return { ok: false, text: "The scan API sent an answer this page cannot read.", kind: "other" };
-    return { ok: true, result, contractName: typeof v.contractName === "string" ? v.contractName : "", compiler: typeof v.compiler === "string" ? v.compiler : "" };
+    return { ok: true, result, contractName: typeof v.contractName === "string" ? v.contractName : "", compiler: typeof v.compiler === "string" ? v.compiler : "", ...(result.found ? {} : shareIdOf(v)) };
   }
-  if (status === 422) return { ok: false, text, kind: v.kind === "multi-file" ? "multi-file" : "not-verified" };
+  const why = { ...couldNotCheckOf(body), ...shareIdOf(v) };
+  if (status === 422) return { ok: false, text, kind: v.kind === "multi-file" ? "multi-file" : "not-verified", ...why };
   if (status === 429) return { ok: false, text, kind: "limit" };
-  if (status === 503) return { ok: false, text, kind: "busy" };
-  return { ok: false, text, kind: "other" };
+  if (status === 503) return { ok: false, text, kind: "busy", ...why };
+  return { ok: false, text, kind: "other", ...why };
+}
+
+// ---------- Shared result page (/app/scan/<id>) ----------
+
+/** A result someone chose to share: never a scan where an attack worked (the scan API keeps none). */
+export interface SharedScanResult {
+  id: string;
+  scannedAt: string;
+  address: string;
+  outcome: "none-found" | "could-not-check";
+  contractName?: string;
+  compiler?: string;
+  proxy?: string;
+  implementation?: string;
+  tried?: number;
+  conditionsCount?: number;
+  summary?: string;
+  message?: string;
+  step?: ScanStep;
+  nextStep?: string;
+}
+
+/** Reads GET /v1/scan-result/<id> into what the page shows, or null when it is not a usable result. */
+export function parseSharedResult(body: unknown): SharedScanResult | null {
+  const v = (body ?? {}) as Record<string, unknown>;
+  const text = (key: string, max = 400) => (typeof v[key] === "string" && (v[key] as string).length > 0 ? (v[key] as string).slice(0, max) : undefined);
+  const id = text("id");
+  const scannedAt = text("scannedAt");
+  const address = text("address");
+  if (!id || !SHARE_ID_RE.test(id) || !scannedAt || Number.isNaN(Date.parse(scannedAt)) || !address || !ADDRESS_RE.test(address)) return null;
+  if (v.outcome !== "none-found" && v.outcome !== "could-not-check") return null;
+  const implementation = text("implementation");
+  const out: SharedScanResult = { id, scannedAt, address, outcome: v.outcome, contractName: text("contractName", 120), compiler: text("compiler", 60), proxy: text("proxy", 120), implementation: implementation && ADDRESS_RE.test(implementation) ? implementation : undefined };
+  if (v.outcome === "none-found") {
+    if (typeof v.tried !== "number" || v.tried <= 0) return null;
+    return { ...out, tried: v.tried, conditionsCount: Array.isArray(v.conditionsChecked) ? v.conditionsChecked.length : undefined, summary: text("summary", 1000) };
+  }
+  return { ...out, message: text("message", 1000), ...couldNotCheckOf(v) };
 }

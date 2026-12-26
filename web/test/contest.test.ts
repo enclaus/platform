@@ -144,6 +144,7 @@ describe("contest check recovery (cron)", () => {
     verdict: { taskId: id, attempt: 1, outcome, worker } as never,
     verdictJson: { taskId: id, attempt: 1, outcome, worker },
     signature: "0xsig",
+    pqSignature: "abcd",
     details: { id: "d".repeat(64), box: box("d") as never },
   });
 
@@ -166,7 +167,7 @@ describe("contest check recovery (cron)", () => {
     expect(asked).toEqual([1]);
     expect(notes).toEqual([`${id} win recovered for ${worker} (attempt 1)`]);
     expect((await getTask(db, id))!).toMatchObject({ state: "won", worker, winning_attempt: 1 });
-    expect(sqlite.prepare("SELECT outcome, signature FROM attempts WHERE task_id = ? AND attempt = 1").get(id)).toEqual({ outcome: "condition-true", signature: "0xsig" });
+    expect(sqlite.prepare("SELECT outcome, signature, pq_signature FROM attempts WHERE task_id = ? AND attempt = 1").get(id)).toEqual({ outcome: "condition-true", signature: "0xsig", pq_signature: "abcd" });
     expect((sqlite.prepare("SELECT kind FROM boxes WHERE task_id = ? ORDER BY kind").all(id) as { kind: string }[]).map((row) => row.kind)).toEqual(["exploit", "verdict-details"]);
     expect(await readPendingCheck(db, id)).toBeNull();
   });

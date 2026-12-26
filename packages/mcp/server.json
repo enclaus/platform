@@ -34,6 +34,12 @@
           "isSecret": true
         },
         {
+          "name": "ENCLAUS_SEALING_SECRET_FILE",
+          "description": "File with the local secret mixed into this wallet's sealing key (created on first use, mode 600; default <ENCLAUS_KEY_FILE>.sealing). Back it up with the key. Required to post or request tasks when ENCLAUS_PRIVATE_KEY is used.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
           "name": "ENCLAUS_MAX_BOUNTY",
           "description": "Largest bounty this server will lock per task, in USDG (default 5, at most 50).",
           "isRequired": false,

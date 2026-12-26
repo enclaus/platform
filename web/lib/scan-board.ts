@@ -11,6 +11,8 @@ export interface BoardRow {
   compiler: string;
   /** Candidate exploits Kestrel ran; none worked. */
   tried: number;
+  /** Set when the result was found wrong later and no longer counts: shown greyed with this label. */
+  notCounted?: string;
 }
 
 /** A contract where an attack worked: shown masked (no name, no full address, no link), by the owner's
@@ -28,7 +30,9 @@ export interface WeekBoard {
   scannedOn: string;
   verifiedRange: string;
   checked: number;
-  counts: { noneWorked: number; attackWorked: number; multiFile: number; notSetUp: number; compileFailed: number };
+  counts: { noneWorked: number; attackWorked: number; multiFile: number; notSetUp: number; compileFailed: number; notCounted?: number };
+  /** A dated correction shown under the week's numbers. */
+  correction?: string;
   rows: BoardRow[];
   attackWorked: MaskedRow[];
 }
@@ -98,10 +102,13 @@ const WEEK_2: WeekBoard = {
   scannedOn: "2026-12-11",
   verifiedRange: "11 Dec 2026",
   checked: 100,
-  counts: { noneWorked: 62, attackWorked: 0, multiFile: 0, notSetUp: 29, compileFailed: 9 },
+  // Corrected 2026-12-22: 4 of the first 62 "none worked" rows had been scanned against another contract
+  // in the same verified source (findMainPath bug, fixed in a18e4b0). Owner's decision: note only, no rescan.
+  counts: { noneWorked: 58, attackWorked: 0, multiFile: 0, notSetUp: 29, compileFailed: 9, notCounted: 4 },
+  correction: "Correction, 22 Dec 2026: 4 contracts first listed here as \"none worked\" (ReserveExchange, EmissionsManager, AT and GameSplitter) were scanned against a different contract from the same verified source, because of a bug in how Kestrel read sources verified across several files (11 to 22 Dec, now fixed). Those 4 results do not count. They stay in the list, marked, and were not scanned again.",
   attackWorked: [],
   rows: [
-    { name: "AT", address: "0x4701BaB07F1b271De5554908f2e7131C2F8D2Ee8", verifiedAt: "2026-12-11 07:27", compiler: "0.8.28", tried: 20 },
+    { name: "AT", address: "0x4701BaB07F1b271De5554908f2e7131C2F8D2Ee8", verifiedAt: "2026-12-11 07:27", compiler: "0.8.28", tried: 20, notCounted: "wrong contract scanned" },
     { name: "CurvePumpTokenUpgradeableV3", address: "0x9aE280e6451903800484990FA72c011559A4E1D1", verifiedAt: "2026-12-11 07:25", compiler: "0.8.29", tried: 22 },
     { name: "CurvePumpTokenUpgradeableV2", address: "0xA3f40200690617291181dD193694918137D829ab", verifiedAt: "2026-12-11 07:25", compiler: "0.8.29", tried: 23 },
     { name: "Token", address: "0x1Bc1Fa3B5cf0DB1cacA6823Ad1DBbCcA52e2b5F7", verifiedAt: "2026-12-11 07:17", compiler: "0.8.34", tried: 18 },
@@ -145,7 +152,7 @@ const WEEK_2: WeekBoard = {
     { name: "SVault", address: "0x6bEE08ea867894b188780Ada6F4427185E712Bd5", verifiedAt: "2026-12-11 02:44", compiler: "0.8.37", tried: 30 },
     { name: "Token", address: "0xA99d5b6d2536A4fbe325CD123a493Ea3E88cDA40", verifiedAt: "2026-12-11 02:41", compiler: "0.8.34", tried: 18 },
     { name: "SExecutor", address: "0x9A2F8B60482fbE2d2b129b40ED51db8aA08B3Ef2", verifiedAt: "2026-12-11 02:41", compiler: "0.8.37", tried: 29 },
-    { name: "GameSplitter", address: "0xCE59DA198B5F51bea36B78341B9cF9be9D1e929D", verifiedAt: "2026-12-11 02:30", compiler: "0.8.28", tried: 29 },
+    { name: "GameSplitter", address: "0xCE59DA198B5F51bea36B78341B9cF9be9D1e929D", verifiedAt: "2026-12-11 02:30", compiler: "0.8.28", tried: 29, notCounted: "wrong contract scanned" },
     { name: "Token", address: "0x71BDb63a4fD5adb0f3aFddA4b864dAf136bE38fe", verifiedAt: "2026-12-11 02:27", compiler: "0.8.34", tried: 18 },
     { name: "OfferLimitEnforcer", address: "0xB2b6cfDECE08b3484671D949faaD3dB73fccEc39", verifiedAt: "2026-12-11 02:24", compiler: "0.8.28", tried: 18 },
     { name: "AurenixNFT", address: "0x8909Ca859cBFDB89664B02B611Ad9F3Ab3515E13", verifiedAt: "2026-12-11 02:08", compiler: "0.8.30", tried: 23 },
@@ -153,7 +160,7 @@ const WEEK_2: WeekBoard = {
     { name: "LaunchToken", address: "0xB8AF72572BDf2C660207047c8E91a0308CdFa759", verifiedAt: "2026-12-11 01:46", compiler: "0.8.35", tried: 20 },
     { name: "Token", address: "0x23e435D66faCB7535ac7DeA45a3dB154f36b8777", verifiedAt: "2026-12-11 01:38", compiler: "0.8.34", tried: 18 },
     { name: "JunkieRegistry", address: "0x07b5e9A9c673b53FF2E5EF9E605786C10897f483", verifiedAt: "2026-12-11 01:38", compiler: "0.8.24", tried: 40 },
-    { name: "EmissionsManager", address: "0x14Bb4C27Fc156c20669BB8E3864FB180aD2cf8e2", verifiedAt: "2026-12-11 01:37", compiler: "0.8.24", tried: 40 },
+    { name: "EmissionsManager", address: "0x14Bb4C27Fc156c20669BB8E3864FB180aD2cf8e2", verifiedAt: "2026-12-11 01:37", compiler: "0.8.24", tried: 40, notCounted: "wrong contract scanned" },
     { name: "Token", address: "0xAC44CbE09A117E7A9012efA765A991f51E5c271d", verifiedAt: "2026-12-11 01:37", compiler: "0.8.34", tried: 18 },
     { name: "PoolSeed", address: "0xFf4F468100690B047ab4583aff60593F52E6d005", verifiedAt: "2026-12-11 01:30", compiler: "0.8.28", tried: 28 },
     { name: "Deepener", address: "0x8a410f7932A2d0b85066447BC9E9c08c84BB9789", verifiedAt: "2026-12-11 01:00", compiler: "0.8.28", tried: 28 },
@@ -161,7 +168,7 @@ const WEEK_2: WeekBoard = {
     { name: "Token", address: "0xFe9257Aa66fac5f961a177122CB7aD49AB579533", verifiedAt: "2026-12-11 00:59", compiler: "0.8.34", tried: 18 },
     { name: "Token", address: "0xf428A1c4b5c266c4D47a3bc9412a1b9C1f841345", verifiedAt: "2026-12-11 00:57", compiler: "0.8.34", tried: 18 },
     { name: "GoshenTill", address: "0xEC4d4b962D0455684780f2C350f4D37690957Fa0", verifiedAt: "2026-12-11 00:30", compiler: "0.8.28", tried: 16 },
-    { name: "ReserveExchange", address: "0x100a8dE78A09ABe94a570959F9a8F8435cD945E0", verifiedAt: "2026-12-11 00:03", compiler: "0.8.28", tried: 23 },
+    { name: "ReserveExchange", address: "0x100a8dE78A09ABe94a570959F9a8F8435cD945E0", verifiedAt: "2026-12-11 00:03", compiler: "0.8.28", tried: 23, notCounted: "wrong contract scanned" },
     { name: "GM", address: "0x6caF5d1f2a89070bdF9E1D6801B5BB4603f6a1A5", verifiedAt: "2026-12-11 00:02", compiler: "0.8.34", tried: 16 },
   ],
 };

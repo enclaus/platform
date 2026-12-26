@@ -3,7 +3,7 @@
 // a hit here is a hit there.
 
 import type { Condition } from "@enclaus/core";
-import { type Verdict, checkTask, checkTaskAny } from "@enclaus/runner";
+import { type Verdict, checkTask, checkTaskAny, prebuildExploits, probeStorage } from "@enclaus/runner";
 import { type Profile, generateExploit, profileLabel } from "./generate.ts";
 import type { Address } from "viem";
 import { type TargetFunction, attackSurface } from "./surface.ts";
@@ -126,6 +126,45 @@ export async function searchExploit(input: SearchInput): Promise<SearchResult> {
   return { ...fixed, tried, durationMs, ai: report, reason: setupFailed ? `${fixed.reason}; ${ai.reason ?? "AI step found nothing"}` : fixed.reason };
 }
 
+/** How many storage slots are read, and how many distinct non-zero words become candidates. */
+const STORAGE_SLOTS = 16;
+const MAX_STORAGE_PROFILES = 6;
+const FIXED_BYTES = /^bytes([1-9]|[12][0-9]|3[0-2])$/;
+
+/**
+ * A function whose fixed bytes are a signature, not a secret: ERC-20 permit, or any (uint8 v, bytes32 r, bytes32 s).
+ * Storage never holds a valid signature, so these alone do not justify a probe (almost every modern token has permit).
+ */
+export function takesSignature(fn: TargetFunction): boolean {
+  if (/^permit$/i.test(fn.name)) return true;
+  return fn.inputs.some((type, i) => type === "uint8" && fn.inputs[i + 1] === "bytes32" && fn.inputs[i + 2] === "bytes32");
+}
+
+/**
+ * One extra candidate per distinct non-zero storage word, when some function other than a signature check
+ * (see takesSignature) takes fixed-size bytes (keys, passwords, codes). Source targets only: on a fork every read would be an RPC request.
+ * A probe that fails adds nothing; the normal candidates then report the problem as before.
+ */
+export async function storageProfiles(input: SearchInput, surface: TargetFunction[]): Promise<Profile[]> {
+  const wantsBytes = surface.some((fn) => !takesSignature(fn) && fn.inputs.some((type) => FIXED_BYTES.test(type)));
+  if (input.forkTarget || !input.source || !wantsBytes) return [];
+  let words: `0x${string}`[];
+  try {
+    words = await probeStorage(input.source, input.scenarioEth ?? "0", STORAGE_SLOTS, { viaIrRetry: true });
+  } catch {
+    return [];
+  }
+  const seen = new Set<string>();
+  const profiles: Profile[] = [];
+  words.forEach((raw, slot) => {
+    const value = `0x${raw.slice(2).padStart(64, "0").toLowerCase()}` as `0x${string}`;
+    if (/^0x0+$/.test(value) || seen.has(value) || profiles.length >= MAX_STORAGE_PROFILES) return;
+    seen.add(value);
+    profiles.push({ address: "self", amount: "one", value: "tiny", repeat: 1, reentry: null, word: { slot, value } });
+  });
+  return profiles;
+}
+
 const NOTHING_FOUND = "no candidate made the condition true";
 const TIME_USED = "time budget used up";
 /** Reason given when the setup (Scenario) cannot be deployed and an AI step may write one. */
@@ -139,8 +178,21 @@ async function fixedSearch(input: SearchInput): Promise<SearchResult> {
   if (surface.length === 0) return { found: false, tried: 0, durationMs: Date.now() - started, surface, reason: "no state-changing functions Kestrel can call" };
 
   let tried = 0;
-  for (const profile of candidateProfiles(surface).slice(0, maxCandidates)) {
-    if (Date.now() - started > budget) return { found: false, tried, durationMs: Date.now() - started, surface, reason: TIME_USED };
+  const profiles = candidateProfiles(surface);
+  // Storage words go right after the plain profiles (before re-entry), so a long re-entry list cannot crowd them out.
+  profiles.splice(profiles.findIndex((p) => p.reentry) >= 0 ? profiles.findIndex((p) => p.reentry) : profiles.length, 0, ...(await storageProfiles(input, surface)));
+  // Source targets: after the first check (which builds and keeps the target), build the other candidates'
+  // exploits in one forge run, so each later check only deploys and runs. Not before the first check: the
+  // biggest targets have time for only one candidate, and the batch would take it (chain-scan run 13).
+  // Not side by side with the target build either: on 2 CPUs that slowed big targets (run 11).
+  const batch = !input.forkTarget && input.source ? profiles.slice(1, maxCandidates).map((profile) => generateExploit(surface, profile)) : [];
+  // The slowest check so far: a candidate that cannot finish inside the budget is not started, so the
+  // search ends on time (a scan by address past its deadline is a 504 with nothing to show).
+  let slowest = 0;
+  for (const profile of profiles.slice(0, maxCandidates)) {
+    if (tried === 1 && batch.length > 0) await prebuildExploits(batch);
+    if (Date.now() - started + slowest > budget) return { found: false, tried, durationMs: Date.now() - started, surface, reason: TIME_USED };
+    const checkStarted = Date.now();
     let exploitSource = generateExploit(surface, profile);
     let label = profileLabel(profile);
     const target = input.forkTarget
@@ -150,8 +202,8 @@ async function fixedSearch(input: SearchInput): Promise<SearchResult> {
     let verdict: Verdict & { condition?: Condition };
     try {
       verdict = input.conditions?.length
-        ? await checkTaskAny({ target, conditions: open, exploitSource })
-        : { ...(await checkTask({ target, condition: input.condition, exploitSource })), condition: input.condition };
+        ? await checkTaskAny({ target, conditions: open, exploitSource, viaIrRetry: true, reuseTargetBuild: true })
+        : { ...(await checkTask({ target, condition: input.condition, exploitSource, viaIrRetry: true, reuseTargetBuild: true })), condition: input.condition };
     } catch (error) {
       // The runner throws when the Scenario's deployment reverts. With an AI step, that is a setup the
       // model may rewrite; without one, the caller handles the error as before.
@@ -169,7 +221,7 @@ async function fixedSearch(input: SearchInput): Promise<SearchResult> {
       if (!paymentCouldExplain(hit) || !input.guessed?.some((c) => JSON.stringify(c) === key)) break;
       const free: Profile = { ...profile, value: "none" };
       const freeSource = generateExploit(surface, free);
-      const freeVerdict = await checkTaskAny({ target, conditions: [hit], exploitSource: freeSource });
+      const freeVerdict = await checkTaskAny({ target, conditions: [hit], exploitSource: freeSource, viaIrRetry: true, reuseTargetBuild: true });
       if (freeVerdict.outcome === "condition-true") {
         exploitSource = freeSource;
         label = profileLabel(free);
@@ -177,9 +229,11 @@ async function fixedSearch(input: SearchInput): Promise<SearchResult> {
         break;
       }
       open = open.filter((c) => JSON.stringify(c) !== key);
-      verdict = open.length ? await checkTaskAny({ target, conditions: open, exploitSource }) : { ...freeVerdict, outcome: "condition-false" };
+      verdict = open.length ? await checkTaskAny({ target, conditions: open, exploitSource, viaIrRetry: true, reuseTargetBuild: true }) : { ...freeVerdict, outcome: "condition-false" };
     }
     tried++;
+    // The first check also built the target, so it says nothing about the next ones.
+    if (tried > 1) slowest = Math.max(slowest, Date.now() - checkStarted);
     input.onTry?.(tried, label, verdict.outcome);
     if (verdict.outcome === "condition-true") {
       return { found: true, exploitSource, profile: label, tried, durationMs: Date.now() - started, surface, condition: verdict.condition ?? input.condition };

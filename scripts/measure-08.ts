@@ -78,5 +78,5 @@ Ground truth comes from each level's own \`validateInstance\` in the Ethernaut r
 The fixed twins are ours. Ethernaut is AGPL-3.0 and is not redistributed here.
 `;
 
-writeFileSync(path.join(ROOT, outFile), md);
+writeFileSync(path.resolve(ROOT, outFile), md); // an absolute --out is used as it is
 console.log(`\nsetup ${setupOk}/${vuln.length}, hits ${hits}/${vuln.length}, false hits ${falseHits}/${twins.length} -> ${outFile}`);

@@ -11,7 +11,8 @@
 // contest stays "checking" and the cron asks for the same attempt again (504 to the wallet), so a win
 // the arbiter signed is never dropped (lib/contest-check.ts).
 import { NextResponse } from "next/server";
-import { type Verdict, verdictFromJson, verifyVerdict } from "@enclaus/core";
+import { type Verdict, verdictFromJson } from "@enclaus/core";
+import { checkVerdictSignatures } from "@/lib/verdict-signatures";
 import { ApiError, arbiterAttestation, arbiterFetch, requireArbiterAwake, checkBox, checkBoxShape, isWallet, publicTask, readJson, requireFormatV2, requireWallet, route } from "@/lib/api";
 import { addBox, applyEvent, boxesOf, findArbiterTerms, getTask } from "@/lib/db";
 import { settleTask } from "@/lib/settle";
@@ -58,8 +59,8 @@ export const POST = route(async (request: Request, { params }: { params: Promise
   if (!response.ok) throw new ApiError(response.status === 400 ? 400 : 502, `the arbiter refused the submission: ${result.error ?? response.status}`);
 
   const verdict: Verdict = verdictFromJson(result.verdict);
-  const genuine = verdict.taskId === id && verdict.attempt === attempt && (await verifyVerdict(verdict, result.signature, arbiter.signer));
-  if (!genuine) throw new ApiError(502, "the verdict signature does not match the arbiter; nothing was recorded");
+  const signed = verdict.taskId === id && verdict.attempt === attempt ? await checkVerdictSignatures(verdict, result.signature, result.pqSignature, arbiter) : false;
+  if (!signed) throw new ApiError(502, "the verdict signature does not match the arbiter; nothing was recorded");
   // The arbiter signs the commitment it recomputed from the sealed terms. If it differs from the one
   // the escrow was locked against, the requester sealed different terms than they committed to:
   // the arbiter could never release this escrow, so say so instead of burning the attempt.
@@ -67,24 +68,24 @@ export const POST = route(async (request: Request, { params }: { params: Promise
     throw new ApiError(409, "the sealed terms do not match the task's commitment; this task cannot pay out, your attempt was not used");
   }
 
-  await addBox(db, { id: exploit.id, task_id: id, kind: "exploit", attempt, recipient: exploit.box.to, body: JSON.stringify(exploit.box) });
+  await addBox(db, { id: exploit.id, task_id: id, kind: "exploit", attempt, recipient: exploit.box.to, body: JSON.stringify(exploit.box), holder: "arbiter" });
   const details = await checkBoxShape(result.details, "verdict details");
-  await addBox(db, { id: details.id, task_id: id, kind: "verdict-details", attempt, recipient: details.box.to, body: JSON.stringify(details.box) });
+  await addBox(db, { id: details.id, task_id: id, kind: "verdict-details", attempt, recipient: details.box.to, body: JSON.stringify(details.box), holder: "requester" });
   await db
-    .prepare("INSERT INTO attempts (task_id, attempt, worker, outcome, verdict_json, signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .bind(id, attempt, worker, verdict.outcome, JSON.stringify(result.verdict), result.signature, Math.floor(Date.now() / 1000))
+    .prepare("INSERT INTO attempts (task_id, attempt, worker, outcome, verdict_json, signature, pq_signature, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, attempt, worker, verdict.outcome, JSON.stringify(result.verdict), result.signature, signed.pqSignature, Math.floor(Date.now() / 1000))
     .run();
   // Only a signed "condition-true" pays. Invalid or inconsistent results use the attempt like a miss.
   if (verdict.outcome !== "condition-true") {
     await applyEvent(db, id, "submit");
     const after = await applyEvent(db, id, "conditionFalse");
-    return NextResponse.json({ task: publicTask(after), verdict: result.verdict, signature: result.signature, signer: arbiter.signer });
+    return NextResponse.json({ task: publicTask(after), verdict: result.verdict, signature: result.signature, pqSignature: signed.pqSignature, signer: arbiter.signer });
   }
   // True: the task stays "checking" until the arbiter's release succeeds. If settling fails now
   // (chain busy, arbiter out of gas), POST /settle retries; the arbiter never sends a tx twice.
   await applyEvent(db, id, "submit", { winning_attempt: attempt });
   const settled = await settleTask(db, id);
-  return NextResponse.json({ task: publicTask(settled.task), pending: settled.pending, verdict: result.verdict, signature: result.signature, signer: arbiter.signer });
+  return NextResponse.json({ task: publicTask(settled.task), pending: settled.pending, verdict: result.verdict, signature: result.signature, pqSignature: signed.pqSignature, signer: arbiter.signer });
 });
 
 const CONTEST_CLOSED: Partial<Record<TaskRow["state"], string>> = {
@@ -153,7 +154,7 @@ async function submitToContest(db: Db, task: TaskRow, worker: Address, body: { e
       throw new ApiError(504, HELD_MESSAGE);
     }
     recorded = true;
-    const signed = { verdict: outcome.verdictJson, signature: outcome.signature, signer: arbiter.signer };
+    const signed = { verdict: outcome.verdictJson, signature: outcome.signature, pqSignature: outcome.pqSignature, signer: arbiter.signer };
     if (outcome.verdict.outcome !== "condition-true") return NextResponse.json({ task: publicTask(after), ...signed });
     // A win: the cron locks the bounty for this wallet and the arbiter releases it (lib/contest-payout.ts);
     // the task page shows the signed verdict meanwhile.

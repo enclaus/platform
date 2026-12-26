@@ -4,7 +4,9 @@
 //                                                  for, lock the bounty for that worker (real money)
 //   node scripts/starter-tasks.ts approve --watch same, every 60 s until every task is locked or done
 // Kestrel (our own agent) sits these out: a request from its wallet is never approved.
-// Wallet: .agent-wallet-key (gitignored). RPC: CHAIN_RPC_URL from web/.prod.vars (never printed).
+// Wallet: .agent-wallet-key (gitignored); its v3 sealing secret: .agent-wallet-key.sealing (gitignored, created
+// on first run). The Worker's starter approver must use the SAME secret (Worker secret STARTER_SEALING_SECRET),
+// or it cannot open the copies posted from here. RPC: CHAIN_RPC_URL from web/.prod.vars (never printed).
 // Real money: the bounties (1 + 2 + 3 USDG, collateral-desk 50 USDG) plus Bull's fee and gas; needs the owner's yes.
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { privateKeyToAccount } from "viem/accounts";
@@ -13,7 +15,7 @@ import { EnclausClient } from "../packages/sdk/src/index.ts";
 const KESTREL = "0x24e4e84da7f9efe14abdbbf16daf38a860a64c5a";
 const STATE = "starter-tasks/.posted.json"; // gitignored: task ids we posted
 const rpc = readFileSync("web/.prod.vars", "utf8").match(/^CHAIN_RPC_URL=(.+)$/m)?.[1].trim().replace(/^"|"$/g, "");
-const client = new EnclausClient({ account: privateKeyToAccount(readFileSync(".agent-wallet-key", "utf8").trim() as `0x${string}`), rpcUrl: rpc });
+const client = new EnclausClient({ account: privateKeyToAccount(readFileSync(".agent-wallet-key", "utf8").trim() as `0x${string}`), rpcUrl: rpc, sealingSecretFile: ".agent-wallet-key.sealing" });
 const posted: Record<string, string> = existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
 const stamp = () => new Date().toLocaleTimeString();
 

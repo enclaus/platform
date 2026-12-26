@@ -18,6 +18,7 @@ import { type Address, type Hex, createPublicClient, formatEther, formatUnits, h
 import { privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../packages/escrow/src/index.ts";
 import { KestrelAgent } from "../packages/kestrel/src/index.ts";
+import { loadSealingSecretFile, sealingSecretCreatedNotice } from "../packages/core/src/secret-file.ts";
 
 const SITE = "https://enclaus.dev";
 const EXPLORER = "https://robinhoodchain.blockscout.com";
@@ -133,9 +134,13 @@ openInBrowser(postUrl);
 
 // ---------------------------------------------------------------- 3. Kestrel runs until paid
 step("3. Kestrel is watching enclaus.dev (Ctrl+C to stop; it is safe to run again)");
+const secretFile = path.join(ROOT, "packages", "kestrel", ".data", "sealing-secret.txt");
+const sealing = await loadSealingSecretFile(secretFile, { create: true, address: kestrel.address });
+if (sealing.created) line(`  ${sealingSecretCreatedNotice(secretFile)}`);
 const agent = new KestrelAgent({
   baseUrl: SITE,
   account: kestrel,
+  sealingSecret: sealing.secret,
   stateFile: path.join(ROOT, "packages", "kestrel", ".data", "state-enclaus.dev.json"),
   maxOpenRequests: 1,
 });

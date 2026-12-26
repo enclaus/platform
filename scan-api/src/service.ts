@@ -4,6 +4,7 @@
 //   GET  /.well-known/x402   machine-readable description of the paid endpoint (free)
 //   GET  /v1/free/<wallet>   free scans that wallet has left today (free)
 //   GET  /v1/usage[?days=N]  daily counts of scans by address, partner and paid scans (numbers only, free)
+//   GET  /v1/scan-result/<id>        a shared result (none found or could not check) by its shareId
 //   GET  /v1/scan-address/<address>  free scan of a verified contract (per-IP caps, or a partner key). Never
 //                            returns exploit code; nothing scanned is a 422 and a run past the deadline a
 //                            504, and neither uses a scan from the quota
@@ -29,11 +30,14 @@ import { type Condition, validateCondition } from "@enclaus/core";
 import type { SearchInput, SearchResult } from "@enclaus/kestrel";
 import { type AddressSource, AddressLookupError, lookupAddressSource } from "./address-lookup.ts";
 import { flattenSources, removeWorkdir } from "@enclaus/runner";
-import { PrepareError, type Prepared, prepareScan } from "@enclaus/kestrel";
+import { PrepareError, type Prepared, asProxyImplementation, prepareScan } from "@enclaus/kestrel";
 import type { FreeQuota } from "./free-quota.ts";
 import { HolderPassError, parseHolderPass, utcDay, verifyHolderPass } from "./holder-pass.ts";
 import { USAGE_EVENTS, type UsageEvent, type UsageStats } from "./usage-stats.ts";
+import { type NearEntry, type Payload, createNearIntents, nearPayload } from "./near-intents.ts";
 import { type Payment, PaymentError, type PriceConfig, type SettleResult, encodeHeader, parsePaymentHeader, paymentRequired, requirements, verifyOffChain } from "./x402.ts";
+import { withNextStep } from "./could-not-check.ts";
+import { RESULT_ID, type ScanResults, sharedResultOf } from "./scan-results.ts";
 
 export const VERSION = "0.1.0";
 const MAX_BODY_BYTES = 200_000;
@@ -118,6 +122,19 @@ export interface ServiceOptions {
   log?: (line: string) => void;
   /** Daily counts that survive a redeploy (usage-stats.ts); off when unset. */
   usage?: UsageStats;
+  /**
+   * Shareable results of scans by address (scan-results.ts): a none-found or could-not-check answer gets a
+   * shareId and shareUrl, readable at GET /v1/scan-result/<id>. A scan where an attack worked never does.
+   * Off when unset.
+   */
+  results?: ScanResults;
+  /**
+   * Cross-chain payment (near-intents.ts): the 402 also offers USDC on Base and Arbitrum, delivered to
+   * payTo as USDG on Robinhood Chain by NEAR Intents. Off when unset.
+   */
+  near?: ReturnType<typeof createNearIntents>;
+  /** How long one request waits for a pending cross-chain payment before answering settlement_pending (default 20 s). */
+  nearWaitMs?: number;
   now?: () => bigint;
 }
 
@@ -126,6 +143,8 @@ export interface ScanRequest {
   scenarioEth?: string;
   /** The caller's idea of "broken"; null when missing or malformed (then the likely ones are used). */
   condition: Condition | null;
+  /** Scan by address: the verified contract's name, the only contract the scan may deploy. */
+  targetName?: string;
 }
 
 class HttpError extends Error {
@@ -169,6 +188,7 @@ export function conditionInWords(condition: Condition): string {
     return condition.asset.getter ? `an attacker walks away with the ${condition.asset.getter.replace("()", "")} tokens the contract held` : "an attacker ends up with more of the contract's own token";
   }
   if (condition.template === "role-taken") return `an attacker becomes ${condition.getter.replace("()", "")}`;
+  if (condition.template === "flag-flips") return `an attacker turns ${condition.getter.replace("()", "")} ${condition.to}`;
   return `the rule ${condition.lhs} ${condition.op} ${condition.rhs} breaks`;
 }
 
@@ -235,6 +255,9 @@ export function createScanService(options: ServiceOptions): Server {
     endpoint: scanUrl,
     price: { amount: options.price.amount.toString(), asset: options.price.asset, symbol: "USDG", decimals: 6, network: req402.network },
     payment: "x402 exact scheme (EIP-3009 transferWithAuthorization), settled by this server. Charged per scan, found or not.",
+    crossChain: options.near
+      ? { from: options.near.origins.map((o) => ({ network: o.network, asset: o.asset, label: o.label })), how: "x402 exact scheme, near-intents delivery (transaction-proof, instrument mode): send a quote payload, deposit the quoted amount to the quoted payTo on your chain, retry with the transaction id. NEAR Intents delivers the price as USDG on Robinhood Chain; their swap and delivery fee is in the quoted amount, and anything unused goes back to your refundTo." }
+      : null,
     limits: { sourceCharacters: 100_000, candidates: maxCandidates, timeBudgetSeconds: timeBudgetMs / 1000, concurrent, waiting: maxWaiting },
     privacy: "The source is used in memory for the scan and never stored or logged. Scans run on our server, not in an enclave.",
     holderDiscount: options.discount
@@ -253,15 +276,82 @@ export function createScanService(options: ServiceOptions): Server {
 
   const prepare = options.prepare ?? prepareScan;
 
+  /** The cross-chain accepts[] entries (none when off or when NEAR Intents cannot quote right now). */
+  const nearEntries = async (): Promise<NearEntry[]> => (options.near ? await options.near.entries(scanUrl, description) : []);
+  const nearWaitMs = options.nearWaitMs ?? 20_000;
+
+  /**
+   * A cross-chain payment (near-intents.ts). A quote payload gets the second 402 with the deposit address.
+   * A transfer payload is checked (token, origin transfer, delivery by NEAR Intents, receipt on Robinhood
+   * Chain); while it is pending the answer is settlement_pending and nothing runs. Once it is ready the
+   * request is prepared first: a source that cannot be scanned is refused before the claim, so the paid
+   * deposit stays redeemable with a source that can.
+   */
+  async function crossChain(decoded: Payload, request: ScanRequest, req: IncomingMessage, res: ServerResponse) {
+    const near = options.near!;
+    if (decoded.payload?.type === "quote") {
+      await checkScannable(request);
+      const quoted = await near.quote(decoded, scanUrl, description, callerIp(req));
+      const body = paymentRequired(req402, "quote ready: deposit the amount to payTo on the origin network, then retry with payload.transactionId", [], [quoted]);
+      res.setHeader("PAYMENT-REQUIRED", encodeHeader(body));
+      count("offer");
+      log(`cross-chain quote sent (402) network=${quoted.network} amount=${quoted.amount}`);
+      return send(res, 402, body);
+    }
+    if (waiting >= maxWaiting) throw new HttpError(503, "busy: try again in a minute (your payment is not claimed; retry with the same payload)");
+    let settled = await near.settle(decoded, scanUrl);
+    const waitUntil = Date.now() + nearWaitMs;
+    while (settled.kind === "pending" && Date.now() + 4_000 < waitUntil) {
+      await new Promise((resolve) => setTimeout(resolve, 4_000));
+      settled = await near.settle(decoded, scanUrl);
+    }
+    if (settled.kind === "pending") {
+      res.setHeader("PAYMENT-RESPONSE", encodeHeader(settled.receipt));
+      res.setHeader("retry-after", "10");
+      log(`cross-chain payment pending status=${(settled.receipt.extra as { status?: string }).status}`);
+      return send(res, 402, { ...paymentRequired(req402, "settlement pending: retry with the same payload in a few seconds"), payment: settled.receipt, reason: "settlement_pending" });
+    }
+    const ready = settled;
+    waiting++;
+    const received = Date.now();
+    try {
+      const result = await inSlot(async () => {
+        const started = Date.now();
+        let prepared: Prepared;
+        try {
+          prepared = await prepare(request);
+        } catch (error) {
+          if (error instanceof PrepareError) {
+            count("refused");
+            log(`cross-chain refused before claim: reason=${error.reason}`);
+            throw new HttpError(400, `${error.message} (your payment was not used: retry with a source that compiles and the same payment)`, error.reason);
+          }
+          throw error;
+        }
+        if (!ready.claim()) throw new PaymentError("duplicate_settlement", "this payment was already used for a scan");
+        const scanned = await scan(prepared);
+        count("paid-scan");
+        if (scanned.found) count("found");
+        log(`cross-chain scan found=${scanned.found} tried=${scanned.tried} network=${ready.receipt.network} waitedMs=${started - received} scanMs=${Date.now() - started}`);
+        return scanned;
+      });
+      res.setHeader("PAYMENT-RESPONSE", encodeHeader(ready.receipt));
+      res.setHeader("X-PAYMENT-RESPONSE", encodeHeader(ready.receipt));
+      return send(res, 200, { ...result, payment: ready.receipt });
+    } finally {
+      waiting--;
+    }
+  }
+
   // Compile verdicts for requests that were checked before the 402 offer, keyed by a hash of the
   // request, so an agent that asks again (or a marketplace that retries) does not compile twice.
   // Only the hash, the outcome and the time are kept: never the source.
-  const verdicts = new Map<string, { error: string | null; at: number }>();
+  const verdicts = new Map<string, { error: string | null; reason?: string; at: number }>();
   const requestKey = (request: ScanRequest) =>
     createHash("sha256").update(JSON.stringify([request.source, request.scenarioEth ?? null, request.condition ?? null])).digest("hex");
-  function remember(key: string, error: string | null) {
+  function remember(key: string, error: string | null, reason?: string) {
     verdicts.delete(key);
-    verdicts.set(key, { error, at: Date.now() });
+    verdicts.set(key, { error, reason, at: Date.now() });
     while (verdicts.size > MAX_VERDICTS) verdicts.delete(verdicts.keys().next().value as string);
   }
 
@@ -271,7 +361,7 @@ export function createScanService(options: ServiceOptions): Server {
     const key = requestKey(request);
     const known = verdicts.get(key);
     if (known && Date.now() - known.at < VERDICT_TTL_MS) {
-      if (known.error) throw new HttpError(400, `${known.error} (nothing was charged)`);
+      if (known.error) throw new HttpError(400, `${known.error} (nothing was charged)`, known.reason);
       return;
     }
     if (waiting >= maxWaiting) throw new HttpError(503, "busy: try again in a minute (nothing was charged)");
@@ -281,7 +371,7 @@ export function createScanService(options: ServiceOptions): Server {
       remember(key, null);
     } catch (error) {
       if (!(error instanceof PrepareError)) throw error;
-      remember(key, error.message);
+      remember(key, error.message, error.reason);
       count("refused");
       log(`refused before offer: reason=${error.reason} chars=${request.source.length}`);
       throw new HttpError(400, `${error.message} (nothing was charged)`, error.reason);
@@ -368,6 +458,11 @@ export function createScanService(options: ServiceOptions): Server {
       const path = (req.url ?? "/").split("?")[0];
       if (req.method === "GET" && (path === "/v1" || path === "/")) return send(res, 200, info());
       if (req.method === "GET" && path === "/health") return send(res, 200, { ok: true, waiting });
+      if (req.method === "GET" && path.startsWith("/v1/scan-result/")) {
+        const id = path.slice("/v1/scan-result/".length);
+        const shared = options.results && RESULT_ID.test(id) ? options.results.get(id) : null;
+        return shared ? send(res, 200, shared) : send(res, 404, { error: "no shared result with this id (unknown or expired)" });
+      }
       // Daily usage counts (numbers only; no address, IP, wallet, source or exploit). Public: these are
       // the same figures the CLI prints, for the public metrics page. ?days=N (default 30, max 90).
       if (req.method === "GET" && path === "/v1/usage") {
@@ -395,7 +490,7 @@ export function createScanService(options: ServiceOptions): Server {
         });
       }
       if (req.method === "GET" && path === "/.well-known/x402") {
-        return send(res, 200, { x402Version: 2, resources: [{ method: "POST", url: scanUrl, description, accepts: [req402] }] });
+        return send(res, 200, { x402Version: 2, resources: [{ method: "POST", url: scanUrl, description, accepts: [req402, ...(await nearEntries())] }] });
       }
       // Free scans left today for one wallet (public: the count is not a secret, and there is no pass to check).
       const freeMatch = req.method === "GET" ? /^\/v1\/free\/(0x[0-9a-fA-F]{40})$/.exec(path) : null;
@@ -459,11 +554,22 @@ export function createScanService(options: ServiceOptions): Server {
         };
         const notCounted = partner ? "This did not count against the partner quota." : "This did not use one of your free scans.";
         type AddressAnswer = { status: number; body: Record<string, unknown> };
+        // For the shareable result: the verified name, once the lookup has found it.
+        let lookedName: string | undefined;
+        // Adds shareId/shareUrl to a none-found or could-not-check answer (never to a hit, see scan-results.ts).
+        const shared = (status: number, body: Record<string, unknown>): Record<string, unknown> => {
+          if (!options.results) return body;
+          const result = sharedResultOf(status, body, address);
+          if (!result) return body;
+          const id = options.results.save({ ...result, contractName: result.contractName ?? lookedName });
+          return id ? { ...body, shareId: id, shareUrl: `${options.results.pageUrl}${id}` } : body;
+        };
         waiting++;
         const work = (async (): Promise<AddressAnswer> => {
           let looked: AddressSource;
           try {
             looked = await (addressScans.lookup ?? lookupAddressSource)(address);
+            lookedName = looked.name;
           } catch (error) {
             if (error instanceof AddressLookupError) throw new HttpError(error.kind === "fetch-failed" ? 503 : 422, error.message, error.kind);
             throw error;
@@ -488,10 +594,13 @@ export function createScanService(options: ServiceOptions): Server {
                 await removeWorkdir(flat.workdir);
               }
             }
+            // Behind a proxy: the implementation is set up the way the proxy set it up (see asProxyImplementation).
+            if (looked.proxy) scanSource = asProxyImplementation(scanSource).source;
             checkTime();
             let prepared: Prepared;
             try {
-              prepared = await prepare({ source: scanSource, condition: null });
+              prepared = await prepare({ source: scanSource, condition: null, targetName: looked.name });
+              if (looked.proxy) prepared = { ...prepared, notes: [`${address} is a proxy (${looked.proxy.name}), so the scan checked the contract behind it, ${looked.name} at ${looked.address}, deployed fresh and initialized by the scan.`, ...prepared.notes] };
             } catch (error) {
               if (error instanceof PrepareError) throw new HttpError(400, `${looked.name} was fetched but could not be scanned: ${error.message}`, error.reason);
               throw error;
@@ -529,7 +638,7 @@ export function createScanService(options: ServiceOptions): Server {
           // working exploit would be handed to anyone who asks. The verdict, what broke and how stay.
           const { exploitSource, ...rest } = outcome;
           const summary = outcome.found ? summaryOf({ ...outcome, exploitSource }, false) : outcome.summary;
-          return { status: 200, body: { ...rest, summary, payment: null, address, contractName: looked.name, compiler: looked.compiler } };
+          return { status: 200, body: { ...rest, summary, payment: null, address, contractName: looked.name, compiler: looked.compiler, ...(looked.proxy ? { proxy: looked.proxy.name, implementation: looked.address } : {}) } };
         })();
         // The background work keeps its queue place until it really ends, whatever was answered.
         void work.catch(() => undefined).finally(() => waiting--);
@@ -540,19 +649,19 @@ export function createScanService(options: ServiceOptions): Server {
         try {
           const answer = await Promise.race([work, timeout]);
           if (answer === "timeout") throw new DeadlineError("deadline reached");
-          return send(res, answer.status, { ...answer.body, ...partnerInfo() });
+          return send(res, answer.status, { ...shared(answer.status, withNextStep(answer.body, "address")), ...partnerInfo() });
         } catch (error) {
           if (error instanceof DeadlineError) {
             abandoned = true;
             giveBackOnce();
             log(`address timeout address=${address}${partner ? ` partner=${partner.name}` : ""} afterMs=${Date.now() - received}`);
-            return send(res, 504, { error: "time limit reached, nothing charged", kind: "timeout", ...partnerInfo() });
+            return send(res, 504, { ...shared(504, withNextStep({ error: "time limit reached, nothing charged", kind: "timeout" }, "address")), ...partnerInfo() });
           }
           // A could-not-check from lookup, flatten or setup (e.g. a Yul contract): send it here, with the partner
           // field and the kind, rather than letting it fall through to the generic handler that drops both.
           if (error instanceof HttpError) {
             if (error.status !== 400 || !error.message.includes("nothing was charged")) log(`address refusal ${error.status}${error.logReason ? ` kind=${error.logReason}` : ""} address=${address}${partner ? ` partner=${partner.name}` : ""}`);
-            return send(res, error.status, { error: error.message, ...(error.logReason ? { kind: error.logReason } : {}), ...partnerInfo() });
+            return send(res, error.status, { ...shared(error.status, withNextStep({ error: error.message, ...(error.logReason ? { kind: error.logReason } : {}) }, "address")), ...partnerInfo() });
           }
           throw error;
         } finally {
@@ -565,17 +674,18 @@ export function createScanService(options: ServiceOptions): Server {
       // A probe: GET, or a POST with no body or an empty JSON object and no payment. x402 directories
       // check a listed URL this way, so it gets the plain 402 offer. It never compiles or scans anything,
       // never charges and is not counted as an offer.
-      const probe = () => {
-        res.setHeader("PAYMENT-REQUIRED", encodeHeader(paymentRequired(req402)));
+      const probe = async () => {
+        const more = await nearEntries();
+        res.setHeader("PAYMENT-REQUIRED", encodeHeader(paymentRequired(req402, undefined, more)));
         log(`probe answered (402) method=${req.method}`);
-        return send(res, 402, paymentRequired(req402, "payment required: POST { source } with a payment"));
+        return send(res, 402, paymentRequired(req402, "payment required: POST { source } with a payment", more));
       };
-      if (req.method === "GET" || req.method === "HEAD") return probe();
+      if (req.method === "GET" || req.method === "HEAD") return await probe();
       if (req.method !== "POST") return send(res, 405, { error: "use POST" });
 
       const body = await readBody(req);
       const paid = Boolean(header1(req, "payment-signature") ?? header1(req, "x-payment"));
-      if (!paid && isEmptyBody(body)) return probe();
+      if (!paid && isEmptyBody(body)) return await probe();
       if (!(req.headers["content-type"] ?? "").includes("application/json")) throw new HttpError(415, "send JSON");
       const request = parseScanRequest(parseJson(body));
       if (waiting >= maxWaiting) throw new HttpError(503, "busy: try again in a minute (nothing was charged)");
@@ -585,10 +695,11 @@ export function createScanService(options: ServiceOptions): Server {
         await checkScannable(request);
         const hint = header1(req, "x-payer") ?? new URL(req.url ?? "/", "http://x").searchParams.get("payer") ?? undefined;
         const offer = req402Discount && (await holds(hint)) ? req402Discount : req402;
-        res.setHeader("PAYMENT-REQUIRED", encodeHeader(paymentRequired(offer)));
+        const more = await nearEntries();
+        res.setHeader("PAYMENT-REQUIRED", encodeHeader(paymentRequired(offer, undefined, more)));
         count("offer");
         log(`offer sent (402) chars=${request.source.length}${freeScan ? " free=refused" : ""}`);
-        return send(res, 402, { ...paymentRequired(offer, "payment required"), ...(freeScan ? { freeScan } : {}) });
+        return send(res, 402, { ...paymentRequired(offer, "payment required", more), ...(freeScan ? { freeScan } : {}) });
       };
 
       // A free scan for a token holder: only without a payment, and only when every check passes.
@@ -639,6 +750,8 @@ export function createScanService(options: ServiceOptions): Server {
       }
 
       if (!header) return await sendOffer(passHeader && !options.freeScans ? "free scans are not on yet" : undefined);
+      const cross = options.near ? nearPayload(header) : null;
+      if (cross) return await crossChain(cross, request, req, res);
       const payment = parsePaymentHeader(header);
       // Full price for everyone; the holder price only if the wallet that signed holds enough tokens.
       const underFull = payment.authorization.value < options.price.amount;
@@ -685,7 +798,7 @@ export function createScanService(options: ServiceOptions): Server {
       }
       if (error instanceof HttpError) {
         if (error.status !== 400 || !error.message.includes("nothing was charged")) log(`refused ${error.status}: ${error.logReason ? `reason=${error.logReason}` : error.message.slice(0, 120)}`);
-        return send(res, error.status, { error: error.message });
+        return send(res, error.status, withNextStep({ error: error.message, ...(error.logReason ? { kind: error.logReason } : {}) }, "source"));
       }
       console.error("scan failed:", (error as Error).message.slice(0, 300)); // never the source
       send(res, 500, { error: "the scan failed after payment; contact us with your payment transaction" });

@@ -10,13 +10,16 @@ import { Icon } from "./Icon";
 import { encodeHolderPass, endOfUtcDay, holderPassMessage } from "@/lib/holder-pass";
 import {
   AUTHORIZATION_TYPES,
+  type CouldNotCheck,
   NOT_AN_AUDIT,
   type Offer,
   SCAN_API_URL,
   SCAN_MAX_SOURCE_CHARS,
+  SCAN_STEP_LABEL,
   type ScanResult,
   authorizationDomain,
   buildAuthorization,
+  couldNotCheckOf,
   formatUsdg,
   parseOffer,
   parseScanResult,
@@ -31,7 +34,7 @@ type Stage =
   | { name: "working"; text: string }
   | { name: "offer"; offer: Offer; why: string }
   | { name: "done"; result: ScanResult; how: "free" | "paid"; transaction: string | null }
-  | { name: "error"; text: string };
+  | { name: "error"; text: string; why?: CouldNotCheck };
 
 /** One holder pass per wallet and UTC day, kept in memory only (not in storage), so a second scan does not ask again. */
 let heldPass: { wallet: string; validUntil: bigint; header: string } | null = null;
@@ -56,7 +59,7 @@ export function KestrelScan({ source, onPostAsTask }: { source: string; onPostAs
   async function finish(response: Response, how: "free" | "paid") {
     const body = await response.json().catch(() => null);
     const result = parseScanResult(body);
-    if (!result) throw new Error(typeof body?.error === "string" ? body.error : `The scan API answered ${response.status}.`);
+    if (!result) throw new ScanApiError(typeof body?.error === "string" ? body.error : `The scan API answered ${response.status}.`, couldNotCheckOf(body));
     setStage({ name: "done", result, how, transaction: paymentTransaction(response.headers.get("payment-response")) });
   }
 
@@ -138,7 +141,13 @@ export function KestrelScan({ source, onPostAsTask }: { source: string; onPostAs
       </div>
 
       {stage.name === "working" ? <div className="precheck-verify" role="status"><p>{stage.text}</p></div> : null}
-      {stage.name === "error" ? <p className="form-error" role="alert">{stage.text}</p> : null}
+      {stage.name === "error" ? (
+        <div className="form-error form-error--stack" role="alert">
+          {stage.why?.step ? <p className="precheck-step">Could not check. Stopped at: {SCAN_STEP_LABEL[stage.why.step]}</p> : null}
+          <p>{stage.text}</p>
+          {stage.why?.nextStep ? <p><strong>What you can do:</strong> {stage.why.nextStep}</p> : null}
+        </div>
+      ) : null}
 
       {stage.name === "offer" ? (
         <div className="precheck-verify" role="status">
@@ -184,8 +193,18 @@ function ScanCard({ result, how, transaction, onPostAsTask }: { result: ScanResu
   );
 }
 
+/** A refusal from the scan API, with the step that stopped and what to do next when the API sent them. */
+class ScanApiError extends Error {
+  why: CouldNotCheck;
+  constructor(message: string, why: CouldNotCheck) {
+    super(message);
+    this.why = why;
+  }
+}
+
 function toError(caught: unknown): Stage {
   if (caught instanceof DOMException && caught.name === "AbortError") return { name: "idle" };
+  if (caught instanceof ScanApiError) return { name: "error", text: caught.message.slice(0, 300), why: caught.why };
   const text = caught instanceof Error ? caught.message : String(caught);
   return { name: "error", text: /reject|denied|cancel/i.test(text) ? "Cancelled in the wallet. Nothing was sent or charged." : text.slice(0, 300) };
 }

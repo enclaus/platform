@@ -14,7 +14,7 @@ function task(id: string, state: string, extra: Partial<PublicTask> = {}): Publi
   return { id, state, requester: OTHER, worker: null, bountyUsdg: "5", attemptsUsed: 0, maxAttempts: 3, summary: `task ${id}`, ...extra };
 }
 
-async function setup(options: { open?: PublicTask[]; work?: PublicTask[]; found?: boolean; expireSessionOnce?: boolean; forkRpcUrl?: string; blockscoutKey?: string } = {}) {
+async function setup(options: { open?: PublicTask[]; work?: PublicTask[]; found?: boolean; expireSessionOnce?: boolean; forkRpcUrl?: string; blockscoutKey?: string; noSecret?: boolean } = {}) {
   const account = privateKeyToAccount(generatePrivateKey());
   const arbiter = await generateKeyPair();
   const calls: { method: string; route: string; body?: any }[] = [];
@@ -67,7 +67,7 @@ async function setup(options: { open?: PublicTask[]; work?: PublicTask[]; found?
       : { found: true, tried: 1, durationMs: 1, surface: [], exploitSource: "contract Exploit { function run(address) external {} }", profile: "stub" };
   };
 
-  const agent = new KestrelAgent({ baseUrl: "http://enclaus.test", account, stateFile: path.join(mkdtempSync(path.join(tmpdir(), "kestrel-")), "state.json"), fetchImpl, search, maxOpenRequests: 2, forkRpcUrl: options.forkRpcUrl, blockscoutKey: options.blockscoutKey });
+  const agent = new KestrelAgent({ baseUrl: "http://enclaus.test", account, stateFile: path.join(mkdtempSync(path.join(tmpdir(), "kestrel-")), "state.json"), fetchImpl, search, maxOpenRequests: 2, forkRpcUrl: options.forkRpcUrl, blockscoutKey: options.blockscoutKey, sealingSecret: options.noSecret ? undefined : new Uint8Array(32).fill(7) });
   agentKey = await agent.sealingKey();
   const sealTermsFor = async (id: string, termsOverride: Record<string, unknown> = {}) => {
     const terms = { v: 1, taskId: id, target: { kind: "source", source: "contract Scenario {}", scenarioEth: "1" }, condition: { template: "role-taken", getter: "owner()" }, bountyUsdg: "5", maxAttempts: 3, requesterKey: "00".repeat(32), salt: `0x${"11".repeat(32)}`, ...termsOverride };
@@ -88,6 +88,20 @@ describe("KestrelAgent", () => {
     await t.agent.tick();
     expect(t.calls.filter((c) => c.route.endsWith("/request")).map((c) => c.route)).toEqual(["/api/tasks/a1/request", "/api/tasks/a2/request", "/api/tasks/a3/request"]);
     expect(t.calls.some((c) => c.route.includes(own.id))).toBe(false);
+  });
+
+  it("requests with its v3 key (signature + sealing secret), and requests nothing without a secret", async () => {
+    const t = await setup({ open: [task("v1", "open")] });
+    await t.agent.tick();
+    const keys = await t.agent.sealingKeys();
+    const request = t.calls.find((c) => c.route.endsWith("/request"))!;
+    expect(request.body.workerKeyV2).toBe(keys.v3!.publicKey);
+    expect(request.body.workerKeyV2).not.toBe(keys.v2.publicKey);
+
+    const none = await setup({ open: [task("v2", "open")], noSecret: true });
+    const lines = await none.agent.tick();
+    expect(none.calls.some((c) => c.route.endsWith("/request"))).toBe(false);
+    expect(lines).toContain("not requesting new tasks: no sealing secret (sealingSecret option)");
   });
 
   it("opens the sealed terms, searches, and submits the exploit sealed to the arbiter, once", async () => {

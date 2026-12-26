@@ -2,6 +2,7 @@
 // of task 4e37c169 (paid 2026-12-01, signed by the TDX enclave signer).
 import { describe, expect, it } from "vitest";
 import type { TaskRow } from "../lib/db.ts";
+import { mlDsaKeyPairFromSeed, signVerdictPq, verdictFromJson } from "@enclaus/core";
 import { type AttemptRow, buildProof, proofEligible } from "../lib/proof.ts";
 
 const task: TaskRow = {
@@ -74,6 +75,19 @@ describe("task proof", () => {
     const proof = await buildProof(task, changed);
     expect(proof?.signer.label).toBeNull();
     expect(proof?.signer.enclave).toBe(false);
+  });
+
+  it("shows no PQ signature for a verdict from before arbiter 0.6.0", async () => {
+    expect((await buildProof(task, attempt))?.pq).toBeNull();
+  });
+
+  it("checks a PQ signature against the attested ML-DSA key", async () => {
+    const keys = mlDsaKeyPairFromSeed(new Uint8Array(32).fill(3));
+    const pqSignature = signVerdictPq(verdictFromJson(JSON.parse(attempt.verdict_json!)), keys.secretKey);
+    const signed = { ...attempt, pq_signature: pqSignature };
+    expect((await buildProof(task, signed, keys.publicKey))?.pq).toEqual({ signature: pqSignature, publicKey: keys.publicKey, valid: true });
+    expect((await buildProof(task, signed, mlDsaKeyPairFromSeed(new Uint8Array(32).fill(4)).publicKey))?.pq?.valid).toBe(false);
+    expect((await buildProof(task, signed))?.pq).toEqual({ signature: pqSignature, publicKey: null, valid: null });
   });
 
   it("flags a verdict whose commitment differs from the task's", async () => {

@@ -18,7 +18,10 @@ export interface TargetFunction {
   contract: string;
 }
 
-const SUPPORTED_INPUT = /^(address|bool|bytes|string|bytes32|u?int(8|16|32|64|128|256)?)$/;
+// Fixed-size bytesN (1-32) and every integer width (8-256 in steps of 8) are filled too: real 0.8 code
+// takes bytes8 keys, bytes4 selectors, uint96 or uint24 amounts.
+const INT_WIDTH = "(8|16|24|32|40|48|56|64|72|80|88|96|104|112|120|128|136|144|152|160|168|176|184|192|200|208|216|224|232|240|248|256)";
+const SUPPORTED_INPUT = new RegExp("^(address|bool|bytes|string|bytes([1-9]|[12][0-9]|3[0-2])|u?int" + INT_WIDTH + "?)$");
 const NO_OP_EXPLOIT = "// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\ncontract Exploit { function run(address) external {} }\n";
 
 /** Functions whose inputs Kestrel v0 can fill. Others (arrays, structs, tuples) are skipped. */
@@ -34,7 +37,7 @@ export function functionsFromAbi(abi: readonly unknown[], contract: string): Tar
 
 /** Compiles the target source and lists its functions, without duplicates. Scenario is the harness, not a target. */
 export async function attackSurface(source: string): Promise<TargetFunction[]> {
-  const compiled = await compile(source, NO_OP_EXPLOIT);
+  const compiled = await compile(source, NO_OP_EXPLOIT, undefined, { viaIrRetry: true });
   try {
     if (!compiled.ok) throw new Error(`target does not compile: ${compiled.message}`);
     const outDir = path.join(compiled.workdir, "out", "Target.sol");

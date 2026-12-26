@@ -16,6 +16,8 @@ ENCLAUS_WORKER_KEY=0x<private-key> ENCLAUS_URL=https://enclaus.dev node worker.m
 
 `--once` runs a single pass; without it the worker polls every 60 seconds. With no `ENCLAUS_WORKER_KEY` a throwaway wallet is generated (fine for a local test app; use a real key to be paid).
 
+The worker keeps a sealing secret in `./worker-sealing-secret.txt` (or `ENCLAUS_SEALING_SECRET_FILE`), created on first run. It is mixed into the key requesters seal the terms to, so a broken wallet key alone cannot open them. Back it up with the wallet key; needs `@enclaus/sdk` 0.13.0 or later.
+
 ## What it does
 
 1. Lists open tasks (`openTasks()`). **Open contests** (`kind: "contest"`) take submissions from any wallet with no approval; it submits to those directly.

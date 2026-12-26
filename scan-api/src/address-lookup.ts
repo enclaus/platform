@@ -40,6 +40,10 @@ export interface AddressSource {
   mainPath?: string;
   /** The verification's import remappings (e.g. @uniswap/v4-core/=...), applied when flattening. */
   remappings?: string[];
+  /** The implementations a proxy points at, as Sourcify or Blockscout resolved them (empty for a plain contract). */
+  implementations?: { address: string; name?: string }[];
+  /** Set when the address asked for is a proxy: this AddressSource is then its implementation's source. */
+  proxy?: { address: string; name: string };
 }
 
 /** The result of deciding how to scan a verified tree: one file as-is, or the whole tree to flatten. */
@@ -48,7 +52,7 @@ export type Scannable = { single: string } | { files: Record<string, string>; ma
 /** The file that defines `contract <name>` (not an import, not only an abstract/interface of that name). */
 function findMainPath(sources: Record<string, { content: string }>, name: string): string {
   const defines = (content: string, abstractOk: boolean) =>
-    new RegExp(`(^|\\n)\\s*${abstractOk ? "(abstract\\s+)?" : ""}contract\\s+${name.replace(/[^\\w]/g, "")}\\b`).test(content);
+    new RegExp(`(^|\\n)\\s*${abstractOk ? "(abstract\\s+)?" : ""}contract\\s+${name.replace(/[^\w]/g, "")}\\b`).test(content);
   const paths = Object.keys(sources);
   return (
     paths.find((pth) => defines(sources[pth].content, false)) ??
@@ -73,6 +77,7 @@ export function scannable(sources: Record<string, { content: string }>, name: st
 }
 
 interface SourcifyContract {
+  proxyResolution?: { isProxy?: boolean; implementations?: { address?: string; name?: string }[] } | null;
   compilation: { name: string; language: string; compilerVersion: string; compilerSettings?: { remappings?: string[] } };
   sources: Record<string, { content: string }>;
 }
@@ -125,11 +130,35 @@ interface BlockscoutContract {
   source_code?: string;
   additional_sources?: { file_path?: string; source_code?: string }[];
   compiler_settings?: { remappings?: string[] };
+  implementations?: { address_hash?: string; address?: string; name?: string }[];
 }
 
-/** Sourcify first (free, no key). Then, when a key is set (SCAN_BLOCKSCOUT_API_KEY), Blockscout's PRO API:
- *  many contracts on this chain are verified there only. The key is never logged or echoed. */
+/**
+ * The source to scan for an address. A proxy's own source is a forwarder with nothing to attack, so when
+ * the address is a proxy with exactly one implementation (EIP-1967, transparent, beacon, as Sourcify or
+ * Blockscout resolved it), the implementation's verified source is returned instead, with `proxy` set.
+ * A proxy with several implementations (a diamond's facets) is returned as itself.
+ */
 export async function lookupAddressSource(address: string, fetchImpl: typeof fetch = fetch, blockscoutKey: string | undefined = process.env.SCAN_BLOCKSCOUT_API_KEY): Promise<AddressSource> {
+  const looked = await lookupOne(address, fetchImpl, blockscoutKey);
+  const implementation = looked.implementations?.length === 1 ? looked.implementations[0].address : undefined;
+  if (!implementation || implementation.toLowerCase() === address.toLowerCase()) return looked;
+  let behind: AddressSource;
+  try {
+    behind = await lookupOne(implementation, fetchImpl, blockscoutKey);
+  } catch (error) {
+    if (error instanceof AddressLookupError && error.kind === "not-verified") {
+      throw new AddressLookupError(`this address is a proxy (${looked.name}); the contract behind it, at ${implementation}, has no verified source Kestrel can read, so there is nothing to scan.`, "not-verified");
+    }
+    throw error;
+  }
+  return { ...behind, proxy: { address, name: looked.name } };
+}
+
+/** One address, no proxy following. Sourcify first (free, no key). Then, when a key is set
+ *  (SCAN_BLOCKSCOUT_API_KEY), Blockscout's PRO API: many contracts on this chain are verified there only.
+ *  The key is never logged or echoed. */
+async function lookupOne(address: string, fetchImpl: typeof fetch, blockscoutKey: string | undefined): Promise<AddressSource> {
   const fromSourcify = await sourcifySource(address, fetchImpl);
   if (fromSourcify) return fromSourcify;
   const key = blockscoutKey?.trim();
@@ -154,13 +183,14 @@ async function get(fetchImpl: typeof fetch, url: string, headers: Record<string,
 
 /** The contract from Sourcify, or null when Sourcify does not have it. */
 async function sourcifySource(address: string, fetchImpl: typeof fetch): Promise<AddressSource | null> {
-  const response = await get(fetchImpl, `${SOURCIFY}/contract/${ADDRESS_SCAN_CHAIN_ID}/${address}?fields=sources,compilation`);
+  const response = await get(fetchImpl, `${SOURCIFY}/contract/${ADDRESS_SCAN_CHAIN_ID}/${address}?fields=sources,compilation,proxyResolution`);
   if (response.status === 404) return null;
   if (!response.ok) throw new AddressLookupError(`the verified-source lookup service answered ${response.status}`, "fetch-failed");
   const body = (await response.json().catch(() => null)) as SourcifyContract | null;
   if (!body?.sources || !body.compilation) throw new AddressLookupError("the verified-source lookup service returned nothing usable", "fetch-failed");
   if (body.compilation.language !== "Solidity") throw new AddressLookupError(`this contract is ${body.compilation.language}, which Kestrel does not scan`, "not-verified");
-  return { address, name: body.compilation.name, compiler: body.compilation.compilerVersion.split("+")[0], ...scannedFields(body.sources, body.compilation.name, body.compilation.compilerSettings?.remappings ?? []) };
+  const implementations = body.proxyResolution?.isProxy ? implementationList(body.proxyResolution.implementations?.map((i) => ({ address: i.address, name: i.name }))) : [];
+  return { address, name: body.compilation.name, compiler: body.compilation.compilerVersion.split("+")[0], implementations, ...scannedFields(body.sources, body.compilation.name, body.compilation.compilerSettings?.remappings ?? []) };
 }
 
 /** The contract from Blockscout's PRO API, or null when it is not verified there. */
@@ -180,5 +210,19 @@ async function blockscoutSource(address: string, fetchImpl: typeof fetch, key: s
   for (const extra of body.additional_sources ?? []) {
     if (extra.file_path && typeof extra.source_code === "string") sources[extra.file_path] = { content: extra.source_code };
   }
-  return { address, name: body.name ?? "Contract", compiler: (body.compiler_version ?? "").replace(/^v/, "").split("+")[0], ...scannedFields(sources, body.name ?? "Contract", body.compiler_settings?.remappings ?? []) };
+  const implementations = implementationList(body.implementations?.map((i) => ({ address: i.address_hash ?? i.address, name: i.name })));
+  return { address, name: body.name ?? "Contract", compiler: (body.compiler_version ?? "").replace(/^v/, "").split("+")[0], implementations, ...scannedFields(sources, body.name ?? "Contract", body.compiler_settings?.remappings ?? []) };
+}
+
+/** Well-formed, distinct implementation addresses (the zero address means "not set"). */
+function implementationList(raw: { address?: string; name?: string }[] | undefined): { address: string; name?: string }[] {
+  const seen = new Set<string>();
+  const out: { address: string; name?: string }[] = [];
+  for (const item of raw ?? []) {
+    const address = item.address ?? "";
+    if (!/^0x[0-9a-fA-F]{40}$/.test(address) || /^0x0{40}$/.test(address) || seen.has(address.toLowerCase())) continue;
+    seen.add(address.toLowerCase());
+    out.push({ address, ...(item.name ? { name: item.name } : {}) });
+  }
+  return out;
 }

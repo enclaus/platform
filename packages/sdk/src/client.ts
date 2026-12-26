@@ -4,7 +4,7 @@
 // Trust rules (the same as the web app's, applied on the caller's side):
 //   - Nothing is sealed to the arbiter until its enclave attestation verifies HERE: Intel's DCAP
 //     signature on the TDX quote, both keys bound in the report data, the event log replayed to
-//     RTMR3, and a compose hash listed in the public repo's arbiter/phala/PUBLISHED.md.
+//     RTMR3, and a compose hash listed in the public repo's arbiter/enclave/PUBLISHED.md.
 //   - Every escrow transaction is decoded and checked before it is signed: USDG, exact amount,
 //     the approved worker as payee, the terms hash of this task, one attest condition by the
 //     verified arbiter signer, Bull's known contract, and a fee under the limit.
@@ -22,23 +22,32 @@ import {
   getAddress,
   http,
 } from "viem";
+import { type PaidScanDeps, type PaidScanOutcome, type PayWith, type ScanInput, type ScanQuote, payScan, quoteScan, resumePaidScan } from "./paid-scan.ts";
 import {
   type ArbiterAttestationDoc,
   type Condition,
   type KeyPair,
   type AnySealedBox,
   type TaskTerms,
+  FINAL_STATES,
+  boxHashAny,
   commitmentOfTerms,
+  findOwnBox,
   openAnyText,
+  parseSealingSecret,
   randomSalt,
   sealTo,
   sealingKeyFromSignature,
   sealingKeyMessage,
   sealingKeyV2FromSignature,
+  sealingKeyV3FromSignature,
   type XWingKeyPair,
   signInMessage,
   validateTerms,
   verifyArbiterAttestation,
+  verifyVerdict as verifyVerdictClassical,
+  verifyVerdictPq,
+  verdictFromJson,
 } from "@enclaus/core";
 import { BULL, BULL_AGREEMENTS, MAX_BOUNTY_USDG, USDG, amountUnits, refundTx, verifyBullAgreement } from "@enclaus/escrow";
 import { encodeHolderPass, endOfUtcDay, holderPassMessage } from "./holder-pass.ts";
@@ -47,7 +56,7 @@ import { verifyQuoteWithIntel } from "./quote.ts";
 export const DEFAULT_BASE_URL = "https://enclaus.dev";
 export const DEFAULT_RPC_URL = "https://rpc.mainnet.chain.robinhood.com";
 export const DEFAULT_SCAN_URL = "https://kestrel.enclaus.dev";
-export const PUBLISHED_BUILDS_URL = "https://raw.githubusercontent.com/enclaus/platform/main/arbiter/phala/PUBLISHED.md";
+export const PUBLISHED_BUILDS_URL = "https://raw.githubusercontent.com/enclaus/platform/main/arbiter/enclave/PUBLISHED.md";
 /** Bull's fee for a 50 USDG agreement is about 0.00015 ETH; refuse anything above this. */
 const MAX_FEE_WEI = 10n ** 15n;
 
@@ -146,8 +155,29 @@ export interface VerifiedArbiter {
   /** Format v2 (X-Wing, hybrid post-quantum) key, bound in the quote; null for an older arbiter. */
   sealingPublicKeyV2: string | null;
   signer: Address;
+  /** ML-DSA-65 verdict key (arbiter 0.6.0+), bound in the quote; null for an older arbiter. */
+  verdictPublicKeyPq: string | null;
   composeHash: string;
   tcbStatus: string;
+}
+
+/** A signed verdict as the app returns it (GET /api/tasks/:id attempts, or a submit answer). */
+export interface SignedVerdict {
+  verdict: Parameters<typeof verdictFromJson>[0];
+  signature: Hex;
+  /** ML-DSA-65 signature, hex; present from arbiter 0.6.0 on. */
+  pqSignature?: string | null;
+}
+
+/**
+ * Both checks against the locally verified arbiter. `postQuantum` is null when the arbiter has no
+ * ML-DSA key (before 0.6.0); once it has one, a missing or wrong PQ signature is false.
+ */
+export interface VerdictCheck {
+  classical: boolean;
+  postQuantum: boolean | null;
+  /** Both that apply are true. */
+  ok: boolean;
 }
 
 export interface NewTask {
@@ -203,10 +233,31 @@ export interface ClientOptions {
   scanUrl?: string;
   /** A Kestrel partner key: sent as X-Partner-Key on scanAddress, for your own daily quota. */
   partnerKey?: string;
+  /** RPCs for paying a scan from Base or Arbitrum (default: publicnode). */
+  originRpcUrls?: Partial<Record<"base" | "arbitrum", string>>;
+  /**
+   * The local secret mixed into this wallet's v3 sealing key (32 bytes, or 64 hex characters, or the
+   * browser's backup file text). With it, what is sealed to you cannot be rebuilt from the wallet key
+   * alone, e.g. by a future quantum computer. Give this or `sealingSecretFile`.
+   * Without either, the client still opens older boxes but refuses to post or request a task.
+   */
+  sealingSecret?: Uint8Array | string;
+  /**
+   * A file holding that secret (hex, or the browser's enclaus-sealing-<address>.json backup). Created
+   * with a new random secret (mode 600) the first time if it does not exist. Node only.
+   */
+  sealingSecretFile?: string;
+  /** Where to say that a new sealing secret file was created (default: console.warn, i.e. stderr). */
+  onNotice?: (message: string) => void;
   /** Test seams. */
+  sendTransfer?: PaidScanDeps["sendTransfer"];
   fetchImpl?: typeof fetch;
   verifyQuote?: typeof verifyQuoteWithIntel;
 }
+
+/** Thrown (status 412) when the client would seal to its own key but has no v3 sealing secret. */
+export const SEALING_SECRET_MISSING =
+  "no sealing secret: set sealingSecret or sealingSecretFile (MCP: ENCLAUS_SEALING_SECRET_FILE). Without it this wallet's key comes from its signature alone, which a future quantum computer could rebuild, so nothing new is sealed to it";
 
 export class EnclausError extends Error {
   status: number;
@@ -215,6 +266,9 @@ export class EnclausError extends Error {
     this.status = status;
   }
 }
+
+/** Task states after which nothing changes. */
+const FINISHED: ReadonlySet<string> = FINAL_STATES;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -226,10 +280,15 @@ export class EnclausClient {
   private readonly publishedBuildsUrl: string;
   private readonly scanUrl: string;
   private readonly partnerKey: string | undefined;
+  private readonly paidScanDeps: PaidScanDeps;
   private readonly verifyQuote: typeof verifyQuoteWithIntel;
   private cookie: string | null = null;
   private key: KeyPair | null = null;
   private keyV2: XWingKeyPair | null = null;
+  private keyV3: XWingKeyPair | null = null;
+  private readonly sealingSecretOption: Uint8Array | string | undefined;
+  private readonly sealingSecretFile: string | undefined;
+  private readonly onNotice: (message: string) => void;
   private arbiter: VerifiedArbiter | null = null;
 
   constructor(options: ClientOptions) {
@@ -241,6 +300,11 @@ export class EnclausClient {
     this.scanUrl = (options.scanUrl ?? DEFAULT_SCAN_URL).replace(/\/$/, "");
     this.partnerKey = options.partnerKey?.trim() || undefined;
     this.verifyQuote = options.verifyQuote ?? verifyQuoteWithIntel;
+    this.paidScanDeps = { account: this.account, fetchImpl: (...args) => this.fetchImpl(...args), scanUrl: this.scanUrl, originRpcUrls: options.originRpcUrls, sendTransfer: options.sendTransfer };
+    if (options.sealingSecret !== undefined && options.sealingSecretFile !== undefined) throw new EnclausError(400, "give sealingSecret or sealingSecretFile, not both");
+    this.sealingSecretOption = options.sealingSecret;
+    this.sealingSecretFile = options.sealingSecretFile?.trim() || undefined;
+    this.onNotice = options.onNotice ?? ((message) => console.warn(message));
   }
 
   get address(): Address {
@@ -287,14 +351,40 @@ export class EnclausClient {
     return (await this.sealingKeys()).v1;
   }
 
-  /** Both sealing keys from the one signature: v1 (X25519) and v2 (X-Wing, hybrid post-quantum). */
-  async sealingKeys(): Promise<{ v1: KeyPair; v2: XWingKeyPair }> {
+  /**
+   * The wallet's sealing keys from its one signature: v1 (X25519) and v2 (X-Wing) from the signature
+   * alone, kept to open older boxes, and v3 (X-Wing, signature + local secret), the only key new data is
+   * sealed to. v3 is null when no sealing secret is configured.
+   */
+  async sealingKeys(): Promise<{ v1: KeyPair; v2: XWingKeyPair; v3: XWingKeyPair | null }> {
     if (!this.key || !this.keyV2) {
+      const secret = await this.loadSealingSecret();
       const signature = await this.account.signMessage({ message: sealingKeyMessage(this.address) });
       this.key = await sealingKeyFromSignature(signature);
       this.keyV2 = await sealingKeyV2FromSignature(signature);
+      this.keyV3 = secret ? await sealingKeyV3FromSignature(signature, secret) : null;
     }
-    return { v1: this.key, v2: this.keyV2 };
+    return { v1: this.key, v2: this.keyV2, v3: this.keyV3 };
+  }
+
+  /** The key to seal to ourselves (and to give requesters): v3 only, never a silent downgrade to v2. */
+  private async ownSealingKey(): Promise<XWingKeyPair> {
+    const { v3 } = await this.sealingKeys();
+    if (!v3) throw new EnclausError(412, SEALING_SECRET_MISSING);
+    return v3;
+  }
+
+  private async loadSealingSecret(): Promise<Uint8Array | null> {
+    if (this.sealingSecretOption !== undefined) {
+      const option = this.sealingSecretOption;
+      return typeof option === "string" ? parseSealingSecret(option, this.address) : parseSealingSecret(Array.from(option, (b) => b.toString(16).padStart(2, "0")).join(""));
+    }
+    if (!this.sealingSecretFile) return null;
+    // Loaded lazily so the SDK still imports where node:fs does not exist.
+    const { loadSealingSecretFile, sealingSecretCreatedNotice } = await import("@enclaus/core/secret-file");
+    const loaded = await loadSealingSecretFile(this.sealingSecretFile, { create: true, address: this.address });
+    if (loaded.created) this.onNotice(sealingSecretCreatedNotice(this.sealingSecretFile));
+    return loaded.secret;
   }
 
   // ---------------------------------------------------------------- chain
@@ -338,8 +428,30 @@ export class EnclausClient {
     if (!response.ok) throw new EnclausError(response.status, doc.error ?? "the arbiter's attestation is not available");
     const published = await this.publishedComposeHashes();
     const result = await verifyArbiterAttestation(doc, { verifyQuote: this.verifyQuote, publishedComposeHashes: published });
-    this.arbiter = { sealingPublicKey: result.sealingPublicKey, sealingPublicKeyV2: result.sealingPublicKeyV2, signer: result.signer as Address, composeHash: result.composeHash, tcbStatus: result.tcbStatus };
+    this.arbiter = { sealingPublicKey: result.sealingPublicKey, sealingPublicKeyV2: result.sealingPublicKeyV2, signer: result.signer as Address, verdictPublicKeyPq: result.verdictPublicKeyPq, composeHash: result.composeHash, tcbStatus: result.tcbStatus };
     return this.arbiter;
+  }
+
+  /**
+   * Checks a verdict's signatures on this machine: EIP-712 by the arbiter's signer, and ML-DSA-65 by
+   * its post-quantum key when the verified arbiter has one. Never trusts enclaus.dev's own check.
+   * Note the arbiter's keys belong to the enclave app; a verdict from a retired build still verifies.
+   */
+  async verifyVerdict(signed: SignedVerdict): Promise<VerdictCheck> {
+    const arbiter = await this.verifyArbiter();
+    const verdict = verdictFromJson(signed.verdict);
+    const classical = await verifyVerdictClassical(verdict, signed.signature, arbiter.signer).catch(() => false);
+    const postQuantum = arbiter.verdictPublicKeyPq ? typeof signed.pqSignature === "string" && verifyVerdictPq(verdict, signed.pqSignature, arbiter.verdictPublicKeyPq) : null;
+    return { classical, postQuantum, ok: classical && postQuantum !== false };
+  }
+
+  /** Checks one recorded attempt of a task (its signed verdict) on this machine. */
+  async verifyAttempt(id: string, attempt: number): Promise<VerdictCheck & { outcome: string | null }> {
+    const { attempts } = await this.task(id);
+    const row = (attempts as { attempt: number; outcome: string | null; verdict_json: string | null; signature: string | null; pq_signature?: string | null }[]).find((entry) => entry.attempt === attempt);
+    if (!row?.verdict_json || !row.signature) throw new EnclausError(404, `task ${id} has no signed verdict for attempt ${attempt}`);
+    const check = await this.verifyVerdict({ verdict: JSON.parse(row.verdict_json), signature: row.signature as Hex, pqSignature: row.pq_signature ?? null });
+    return { ...check, outcome: row.outcome };
   }
 
   /** Current (not retired) builds from the public repo's published list. */
@@ -388,8 +500,11 @@ export class EnclausClient {
 
   /** Asks to work on a task. The requester sees this wallet and decides. */
   async requestTask(id: string): Promise<PublicTask> {
+    const own = await this.ownSealingKey();
     const keys = await this.sealingKeys();
-    return (await this.api<{ task: PublicTask }>(`/api/tasks/${encodeURIComponent(id)}/request`, { workerKey: keys.v1.publicKey, workerKeyV2: keys.v2.publicKey })).task;
+    // workerKeyV2 carries the v3 key (the server cannot tell them apart; both are X-Wing). The v1 key is
+    // still required by the API shape, but the app refuses v1 terms since 2026-12-15.
+    return (await this.api<{ task: PublicTask }>(`/api/tasks/${encodeURIComponent(id)}/request`, { workerKey: keys.v1.publicKey, workerKeyV2: own.publicKey })).task;
   }
 
   /**
@@ -406,9 +521,31 @@ export class EnclausClient {
       return terms;
     }
     const keys = await this.sealingKeys();
-    const box = detail.boxes.terms?.find((candidate) => candidate.to === keys.v2.keyId) ?? detail.boxes.terms?.find((candidate) => candidate.to === keys.v1.publicKey);
-    if (!box) throw new EnclausError(403, "no terms are sealed to this wallet's key for that task (not approved yet, or another wallet)");
-    return JSON.parse(await openAnyText(box, keys, `task-terms:${id}`)) as TaskTerms;
+    const box = findOwnBox(detail.boxes.terms, keys);
+    if (!box) {
+      if (FINISHED.has(detail.task.state)) throw new EnclausError(404, "no copy of the terms is sealed to this wallet's key: copies sealed to people are deleted 30 days after a task is paid or refunded (https://enclaus.dev/docs/privacy)");
+      throw new EnclausError(403, "no terms are sealed to this wallet's key for that task (not approved yet, or another wallet)");
+    }
+    const text = await openAnyText(box, keys, `task-terms:${id}`);
+    await this.resealOwnTerms(id, detail, box, text);
+    return JSON.parse(text) as TaskTerms;
+  }
+
+  /**
+   * A requester's own copy of a live task's terms that was sealed to an older key (v1, or v2 from the
+   * signature alone) is replaced by one sealed to the v3 key (docs/plan-pq-v3.md, 1c). Best effort:
+   * a failure leaves the old copy, which still opens. Already-copied ciphertext stays as strong as before.
+   */
+  private async resealOwnTerms(id: string, detail: { task: PublicTask; role: string }, box: AnySealedBox, text: string): Promise<void> {
+    const { v3 } = await this.sealingKeys();
+    if (!v3 || box.to === v3.keyId || detail.role !== "requester" || detail.task.kind === "contest" || FINISHED.has(detail.task.state)) return;
+    try {
+      const fresh = await sealTo(text, v3.publicKey, `task-terms:${id}`);
+      if ((await openAnyText(fresh, { v3 }, `task-terms:${id}`)) !== text) return;
+      await this.api(`/api/tasks/${encodeURIComponent(id)}/reseal`, { terms: fresh, replaces: await boxHashAny(box) });
+    } catch (error) {
+      this.onNotice(`Could not re-seal your copy of task ${id} to your v3 key (the old copy still opens): ${(error as Error).message}`);
+    }
   }
 
   /**
@@ -417,7 +554,7 @@ export class EnclausClient {
    * Open contests need no request first: any wallet may submit while the contest is open (5 a day
    * per wallet); if another wallet's exploit is being checked, this waits and seals again.
    */
-  async submitExploit(id: string, exploitSource: string, waitSeconds = 240): Promise<{ task: PublicTask; verdict: { outcome: string }; signature: Hex; pending?: string }> {
+  async submitExploit(id: string, exploitSource: string, waitSeconds = 240): Promise<{ task: PublicTask; verdict: { outcome: string }; signature: Hex; pqSignature?: string | null; pending?: string; checked: VerdictCheck }> {
     const arbiter = await this.verifyArbiter();
     const started = Date.now();
     for (;;) {
@@ -431,7 +568,9 @@ export class EnclausClient {
         const attempt = task.attemptsUsed + 1;
         const exploit = await sealTo(exploitSource, arbiter.sealingPublicKeyV2 ?? arbiter.sealingPublicKey, `exploit:${id}:${attempt}`);
         try {
-          return await this.api(`/api/tasks/${encodeURIComponent(id)}/submit`, contest ? { exploit, attempt } : { exploit });
+          const answer = await this.api<{ task: PublicTask; verdict: SignedVerdict["verdict"]; signature: Hex; pqSignature?: string | null; pending?: string }>(`/api/tasks/${encodeURIComponent(id)}/submit`, contest ? { exploit, attempt } : { exploit });
+          // The app checked both signatures before recording; check again here, without trusting it.
+          return { ...answer, checked: await this.verifyVerdict(answer) };
         } catch (error) {
           // 503: the enclave is starting. 409 in a contest: another wallet is being checked, or the
           // attempt number moved; re-read the task and seal again. Nothing was used either way.
@@ -458,10 +597,11 @@ export class EnclausClient {
     amountUnits(input.bountyUsdg); // positive, <= 6 decimals, <= the pilot cap
     if (input.holderMinTokens !== undefined && !input.contest) throw new EnclausError(400, "holderMinTokens is only for contests");
     const arbiter = await this.verifyArbiter();
-    const keys = await this.sealingKeys();
-    // Format v2 (hybrid post-quantum) once the verified arbiter has an X-Wing key; an older one cannot open v2.
-    const arbiterKey = arbiter.sealingPublicKeyV2 ?? arbiter.sealingPublicKey;
-    const ownKey = arbiter.sealingPublicKeyV2 ? keys.v2.publicKey : keys.v1.publicKey;
+    // Our own copy (and every verdict's details) is sealed to the v3 key only: refuse rather than downgrade.
+    const own = await this.ownSealingKey();
+    if (!arbiter.sealingPublicKeyV2) throw new EnclausError(503, "the verified arbiter has no X-Wing (format v2) key; the app accepts only format v2 since 2026-12-15");
+    const arbiterKey = arbiter.sealingPublicKeyV2;
+    const ownKey = own.publicKey;
     if (input.source !== undefined && input.deployedContract !== undefined) throw new EnclausError(400, "give source or deployedContract, not both");
     const target = await this.taskTarget(input);
     const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -520,9 +660,10 @@ export class EnclausClient {
   async lock(plan: LockPlan): Promise<PublicTask> {
     const keys = await this.sealingKeys();
     const detail = await this.task(plan.taskId);
-    const own = detail.boxes.terms?.find((box) => box.to === keys.v2.keyId) ?? detail.boxes.terms?.find((box) => box.to === keys.v1.publicKey);
+    const own = findOwnBox(detail.boxes.terms, keys);
     if (!own) throw new EnclausError(403, "your own sealed copy of the terms was not found");
     const text = await openAnyText(own, keys, `task-terms:${plan.taskId}`);
+    await this.resealOwnTerms(plan.taskId, detail, own, text);
     let lockTx: Hex | undefined;
     for (const step of plan.steps) lockTx = await this.send(step);
     const workerTerms = await sealTo(text, plan.workerKeyV2 ?? plan.workerKey, `task-terms:${plan.taskId}`);
@@ -545,6 +686,31 @@ export class EnclausClient {
     const contract = (task.agreementContract ?? BULL_AGREEMENTS[BULL_AGREEMENTS.length - 1]) as Address;
     const txHash = await this.send(refundTx(BigInt(task.agreementId), contract));
     return (await this.api<{ task: PublicTask }>(`/api/tasks/${encodeURIComponent(id)}/refund`, { txHash })).task;
+  }
+
+  // ---------------------------------------------------------------- paid Kestrel scans
+
+  /**
+   * Step 1 of a paid scan: what it costs, before anything is signed or sent. pay "usdg" is 0.10 USDG on
+   * Robinhood Chain; "base" or "arbitrum" pays in USDC there and NEAR Intents delivers the USDG (their fee is
+   * in the quoted amount; a quote is valid for about 5 minutes). A source that cannot be scanned is refused here.
+   */
+  quotePaidScan(input: ScanInput, pay: PayWith = "usdg"): Promise<ScanQuote> {
+    return quoteScan(this.paidScanDeps, input, pay);
+  }
+
+  /**
+   * Step 2: pays the quote if its amount is at most maxAmount (atomic units, 6 decimals) and returns the scan.
+   * Cross-chain: one USDC transfer from this wallet (it needs some ETH on that chain for gas), then waits for
+   * delivery; if it takes longer than waitMs the result is { status: "pending", resume } and resumePaidScan
+   * picks it up later. Never pay a pending quote again. Charged per scan, found or not. Not an audit.
+   */
+  payScan(quote: ScanQuote, options: { maxAmount: bigint; waitMs?: number }): Promise<PaidScanOutcome> {
+    return payScan(this.paidScanDeps, quote, options);
+  }
+
+  resumePaidScan(resume: { quote: ScanQuote; transactionId: Hex }, waitMs?: number): Promise<PaidScanOutcome> {
+    return resumePaidScan(this.paidScanDeps, resume, waitMs);
   }
 
   // ---------------------------------------------------------------- free Kestrel scans
@@ -626,6 +792,8 @@ export class EnclausClient {
    * the wrong spender is a common way agent wallets get drained, so this is the check to run first. The same
    * limits as scanAddress apply to
    * the spender verdict: not an audit, a clean result is not proof the spender is safe, scans are not in an enclave.
+   * The scan also does not test whether the spender can misuse an allowance: approve only the amount needed, and
+   * revoke it after use.
    */
   async checkApproval(
     token: Address,

@@ -16,7 +16,7 @@ const ADDRESS = "0x1111111111111111111111111111111111111111";
 const PARTNER_KEY = "kept_test_key_not_real";
 const SCENARIO = "pragma solidity 0.8.24;\ncontract Coin { mapping(address => uint256) public balanceOf; function mint(address to, uint256 amount) external { balanceOf[to] += amount; } }";
 
-type Lookup = (address: string) => Promise<{ source: string; name: string; compiler: string }>;
+type Lookup = (address: string) => Promise<{ source: string; name: string; compiler: string; address?: string; proxy?: { address: string; name: string } }>;
 
 function makeServer(opts: { lookup: Lookup; perIp?: number; total?: number; partnerPerDay?: number; search?: (input: SearchInput) => Promise<SearchResult>; deadlineMs?: number; partnerDeadlineMs?: Map<string, number> }) {
   const dir = mkdtempSync(path.join(tmpdir(), "enclaus-address-scan-"));
@@ -77,6 +77,26 @@ describe("scan by address", () => {
     }
   });
 
+  it("scans the contract behind a proxy and says which one", async () => {
+    const implementation = "0x68184C449E1a8f34fA18d289737129FD27B66f8F";
+    const locked = SCENARIO.replace("{ mapping", "{ constructor() { _disableInitializers(); } function _disableInitializers() internal {} mapping");
+    let scanned = "";
+    const { service, cleanup } = makeServer({
+      lookup: async () => ({ source: locked, name: "Coin", compiler: "0.8.24", address: implementation, proxy: { address: ADDRESS, name: "ERC1967Proxy" } }),
+      search: async (input) => { scanned = input.source; return { found: false, tried: 3, durationMs: 10, surface: [], summary: "none" } as SearchResult; },
+    });
+    const { url, close } = await listen(service);
+    try {
+      const body = await (await fetch(`${url}/v1/scan-address/${ADDRESS}`)).json();
+      expect(body).toMatchObject({ address: ADDRESS, contractName: "Coin", proxy: "ERC1967Proxy", implementation });
+      expect(body.notes[0]).toMatch(/is a proxy \(ERC1967Proxy\)/);
+      expect(scanned).toContain("constructor() { {} /* scan: behind a proxy");
+    } finally {
+      await close();
+      cleanup();
+    }
+  });
+
   it("flattens and scans a multi-file verified contract", async () => {
     const token = '// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\ncontract Token { function mint(address to, uint256 a) external {} }\n';
     const vault = '// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\nimport "./Token.sol";\ncontract Vault { Token public token = new Token(); }\n';
@@ -113,7 +133,11 @@ describe("scan by address", () => {
     const { service, cleanup } = makeServer({ lookup: async () => { throw new AddressLookupError("no verified source for this address", "not-verified"); } });
     const { url, close } = await listen(service);
     try {
-      expect((await fetch(`${url}/v1/scan-address/${ADDRESS}`)).status).toBe(422);
+      const response = await fetch(`${url}/v1/scan-address/${ADDRESS}`);
+      expect(response.status).toBe(422);
+      const body = await response.json();
+      expect(body).toMatchObject({ kind: "not-verified", step: "lookup" });
+      expect(body.nextStep).toMatch(/Verify the contract.s source/);
     } finally {
       await close();
       cleanup();
@@ -196,6 +220,8 @@ describe("scan by address", () => {
       expect(first.status).toBe(422);
       const body = await first.json();
       expect(body.kind).toBe("setup-reverted");
+      expect(body.step).toBe("setup");
+      expect(body.nextStep).toMatch(/Scenario contract whose constructor deploys it/);
       expect(body.error).toContain("could not set Coin up");
       expect(body.error).toContain("did not use one of your free scans");
       expect(body.error).not.toContain("Send the contract without a Scenario");
@@ -272,7 +298,7 @@ describe("scan by address", () => {
       const response = await fetch(`${url}/v1/scan-address/${ADDRESS}`, { headers: { "cf-connecting-ip": "9.9.9.40" } });
       expect(response.status).toBe(504);
       expect(Date.now() - started).toBeLessThan(2_600);
-      expect(await response.json()).toEqual({ error: "time limit reached, nothing charged", kind: "timeout" });
+      expect(await response.json()).toMatchObject({ error: "time limit reached, nothing charged", kind: "timeout", step: "search" });
       expect(budgets[0]).toBeGreaterThan(0);
       expect(budgets[0]).toBeLessThanOrEqual(1_500);
       budgets = [];
@@ -363,6 +389,33 @@ describe("lookup: Sourcify first, then Blockscout with our key", async () => {
     expect(seen).toHaveLength(1);
   });
 
+  const IMPL = "0x68184C449E1a8f34fA18d289737129FD27B66f8F";
+  const PROXY_SRC = "pragma solidity 0.8.24;\ncontract ERC1967Proxy { fallback() external payable {} }";
+  const sourcify = (name: string, content: string, proxyResolution?: unknown) => json(200, { compilation: { name, language: "Solidity", compilerVersion: "0.8.24+commit.e11b9ed9" }, sources: { [`${name}.sol`]: { content } }, ...(proxyResolution ? { proxyResolution } : {}) });
+
+  it("follows a proxy to its one implementation (Sourcify) and says so", async () => {
+    const { impl, seen } = fake((url) => url.includes(IMPL) ? sourcify("Token", OWN) : sourcify("ERC1967Proxy", PROXY_SRC, { isProxy: true, implementations: [{ address: IMPL, name: "Token" }] }));
+    const found = await lookupAddressSource(ADDRESS, impl, undefined);
+    expect(found).toMatchObject({ name: "Token", address: IMPL, source: OWN, proxy: { address: ADDRESS, name: "ERC1967Proxy" } });
+    expect(seen[0]).toContain("proxyResolution");
+  });
+
+  it("follows a proxy Blockscout resolved, and keeps a proxy with several implementations as itself", async () => {
+    const blockscout = (name: string, source: string, implementations?: unknown) => json(200, { name, language: "solidity", compiler_version: "v0.8.24", file_path: `${name}.sol`, source_code: source, implementations });
+    const one = fake((url) => url.includes("sourcify") ? json(404, {}) : url.includes(IMPL) ? blockscout("Token", OWN) : blockscout("ERC1967Proxy", PROXY_SRC, [{ address_hash: IMPL, name: "Token" }]));
+    expect(await lookupAddressSource(ADDRESS, one.impl, KEY)).toMatchObject({ name: "Token", proxy: { name: "ERC1967Proxy" } });
+    const facets = [{ address_hash: IMPL }, { address_hash: "0x2222222222222222222222222222222222222222" }];
+    const diamond = fake((url) => url.includes("sourcify") ? json(404, {}) : blockscout("Diamond", PROXY_SRC, facets));
+    const self = await lookupAddressSource(ADDRESS, diamond.impl, KEY);
+    expect(self).toMatchObject({ name: "Diamond", address: ADDRESS });
+    expect(self.proxy).toBeUndefined();
+  });
+
+  it("says when the contract behind a proxy is not verified", async () => {
+    const { impl } = fake((url) => url.includes(IMPL) ? json(404, {}) : sourcify("ERC1967Proxy", PROXY_SRC, { isProxy: true, implementations: [{ address: IMPL }] }));
+    await expect(lookupAddressSource(ADDRESS, impl, undefined)).rejects.toThrow(/is a proxy \(ERC1967Proxy\).*no verified source/);
+  });
+
   it("reports not verified when neither has it, and never puts the key in an error", async () => {
     const { impl } = fake((url) => url.includes("sourcify") ? json(404, {}) : json(200, { name: "X" }));
     await expect(lookupAddressSource(ADDRESS, impl, KEY)).rejects.toThrow(/Sourcify or Blockscout/);
@@ -389,6 +442,14 @@ describe("scannable (single vs multi-file)", () => {
       expect(r.mainPath).toBe("src/Vault.sol");            // the file that defines contract Vault
       expect(Object.keys(r.files)).toEqual(["src/Vault.sol", "src/Token.sol"]);
     }
+  });
+  it("finds the main contract when it is not in the first file (USDG's tree put BaseStorageV3 first)", () => {
+    const base = "pragma solidity 0.8.24;\ncontract BaseStorageV3 {}";
+    const usdg = "pragma solidity 0.8.24;\nimport \"./BaseStorageV3.sol\";\ncontract USDG is BaseStorageV3 {}";
+    const r = scannable({ "contracts/BaseStorageV3.sol": { content: base }, "contracts/stablecoins/USDG.sol": { content: usdg } }, "USDG");
+    expect("files" in r && r.mainPath).toBe("contracts/stablecoins/USDG.sol");
+    const underscore = scannable({ "a/Helper.sol": { content: "pragma solidity 0.8.24;\ncontract Helper {}" }, "b/Universal_SpokePool.sol": { content: "pragma solidity 0.8.24;\nimport \"../a/Helper.sol\";\ncontract Universal_SpokePool {}" } }, "Universal_SpokePool");
+    expect("files" in underscore && underscore.mainPath).toBe("b/Universal_SpokePool.sol");
   });
   it("still surfaces not-verified / unsupported as an error, not a tree", () => {
     const vyper = { "a.vy": { content: "x" } };

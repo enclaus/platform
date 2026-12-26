@@ -24,15 +24,25 @@
 //   SCAN_ADDRESS_DEADLINE_MS       one deadline for a whole scan by address (lookup, queue, flatten, compile, search),
 //                                  default 45000; past it a 504 and the quota back
 //   SCAN_PARTNER_DEADLINE_MS       per-partner override, comma-separated name:ms, e.g. autonomo:40000
+//   SCAN_NEAR                      1 turns on cross-chain payment (USDC on Base or Arbitrum, delivered as USDG by
+//                                  NEAR Intents 1Click; near-intents.ts). Token key file created next to the relayer key
+//   SCAN_NEAR_ORIGINS              comma-separated, default base,arbitrum
+//   SCAN_BASE_RPC_URL              default https://base-rpc.publicnode.com; SCAN_ARBITRUM_RPC_URL default https://arbitrum-one-rpc.publicnode.com
+//   SCAN_ONECLICK_JWT              1Click API key (optional; without it 1Click charges its unauthenticated fee). Never logged
 //   SCAN_BLOCKSCOUT_API_KEY        Blockscout PRO API key (optional): scans by address also read contracts verified only on Blockscout. Never logged
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Address, type Hex, createPublicClient, createWalletClient, defineChain, getAddress, http, isAddress, parseAbi, parseUnits } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { randomBytes } from "node:crypto";
+import { arbitrum, base } from "viem/chains";
 import { searchExploit } from "@enclaus/kestrel";
+import { deliveryReader, originReader } from "./chain-readers.ts";
+import { DEFAULT_ORIGINS, USDG_ONECLICK, createNearIntents, oneClickHttp, openClaimStore } from "./near-intents.ts";
 import { openFreeQuota } from "./free-quota.ts";
 import { openUsageStats } from "./usage-stats.ts";
+import { openScanResults } from "./scan-results.ts";
 import { VERSION, createScanService } from "./service.ts";
 import { CHAIN_ID, type PriceConfig, USDG, USDG_DOMAIN, settle } from "./x402.ts";
 
@@ -149,7 +159,38 @@ const addressScans = addressPerIp > 0
     }
   : undefined;
 
+// Cross-chain payment by NEAR Intents (off unless SCAN_NEAR=1). The treasury receives exactly the price in
+// USDG on Robinhood Chain; the payer covers the swap and delivery fee in what they deposit.
+let near: ReturnType<typeof createNearIntents> | undefined;
+if (process.env.SCAN_NEAR === "1") {
+  const nearKeyFile = path.join(path.dirname(keyFile), "near-token-key.txt");
+  if (!existsSync(nearKeyFile)) writeFileSync(nearKeyFile, `${randomBytes(32).toString("hex")}\n`, { mode: 0o600 });
+  const wanted = (process.env.SCAN_NEAR_ORIGINS ?? "base,arbitrum").split(",").map((x) => x.trim());
+  const chains = {
+    base: { chain: base, origin: DEFAULT_ORIGINS[0]!, rpc: process.env.SCAN_BASE_RPC_URL ?? "https://base-rpc.publicnode.com" },
+    arbitrum: { chain: arbitrum, origin: DEFAULT_ORIGINS[1]!, rpc: process.env.SCAN_ARBITRUM_RPC_URL ?? "https://arbitrum-one-rpc.publicnode.com" },
+  } as const;
+  const picked = wanted.map((name) => {
+    const entry = chains[name as keyof typeof chains];
+    if (!entry) throw new Error(`SCAN_NEAR_ORIGINS: unknown origin ${name}`);
+    return entry;
+  });
+  const clients = new Map(picked.map((p) => [p.origin.network, { client: createPublicClient({ chain: p.chain, transport: http(p.rpc) }) as never, confirmations: 3 }]));
+  near = createNearIntents({
+    origins: picked.map((p) => p.origin),
+    destination: { network: "eip155:4663", asset: price.asset, amount: price.amount.toString(), recipient: price.payTo },
+    destinationOneClickAsset: USDG_ONECLICK,
+    tokenKey: Buffer.from(readFileSync(nearKeyFile, "utf8").trim(), "hex"),
+    tokenKeyId: "k1",
+    oneClick: oneClickHttp(undefined, process.env.SCAN_ONECLICK_JWT || undefined),
+    readOrigin: originReader(clients),
+    readDelivery: deliveryReader(publicClient as never),
+    claims: openClaimStore(process.env.SCAN_NEAR_DB ?? path.join(path.dirname(keyFile), "near-claims.sqlite")),
+  });
+}
+
 const server = createScanService({
+  near,
   price,
   publicUrl: env("SCAN_PUBLIC_URL", "http://127.0.0.1:8090"),
   search: searchExploit,
@@ -160,9 +201,16 @@ const server = createScanService({
   addressScans,
   // Daily counts only (no addresses, IPs or code), next to the other counters on the data volume.
   usage: openUsageStats(process.env.SCAN_USAGE_DB ?? path.join(path.dirname(keyFile), "usage.sqlite")),
+  // Shareable none-found / could-not-check results of scans by address, 90 days (never a hit).
+  results: addressScans
+    ? openScanResults(process.env.SCAN_RESULTS_DB ?? path.join(path.dirname(keyFile), "scan-results.sqlite"), {
+        retentionDays: Number(process.env.SCAN_RESULTS_DAYS ?? 90),
+        pageUrl: process.env.SCAN_RESULT_PAGE_URL ?? "https://enclaus.dev/app/scan/",
+      })
+    : undefined,
   concurrent: Number(process.env.SCAN_CONCURRENT ?? 2),
   maxWaiting: Number(process.env.SCAN_MAX_WAITING ?? 10),
 });
 const port = Number(process.env.SCAN_PORT ?? 8090);
-server.listen(port, () => console.log(`kestrel scan api ${VERSION} on :${port}; relayer ${relayer.address}; pay to ${price.payTo}; price ${price.amount} units; holder discount ${discount ? `${discount.price} units for ${discount.minTokens} ${discount.tokenSymbol}` : "off"}; free scans ${freeScans ? `${freeScans.quota.perDay} a day for ${freeScans.minTokens} ${freeScans.tokenSymbol}` : "off"}`));
+server.listen(port, () => console.log(`kestrel scan api ${VERSION} on :${port}; relayer ${relayer.address}; pay to ${price.payTo}; price ${price.amount} units; holder discount ${discount ? `${discount.price} units for ${discount.minTokens} ${discount.tokenSymbol}` : "off"}; free scans ${freeScans ? `${freeScans.quota.perDay} a day for ${freeScans.minTokens} ${freeScans.tokenSymbol}` : "off"}; cross-chain ${near ? near.origins.map((o) => o.label).join(", ") : "off"}`));
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => server.close(() => process.exit(0)));

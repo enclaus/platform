@@ -9,10 +9,15 @@
 // once sent, its hash. A later run that finds a hash finishes that lock from its receipt and never
 // sends a second one; an intent without a hash (interrupted between) stops and alerts by staying
 // in "requested", so a person decides.
+//
+// Sealing keys (docs/plan-pq-v3.md): starter tasks posted with SDK 0.13+ seal the requester's copy to
+// the v3 key, which needs the wallet's sealing secret: Worker secret STARTER_SEALING_SECRET, the same
+// value as .agent-wallet-key.sealing on the laptop that posts them. Without it only older copies
+// (v1/v2, signature alone) open. The approver never seals to its own key, only to the worker's.
 
 import { type Address, type Hex, createPublicClient, createWalletClient, defineChain, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { boxHashAny, openAnyText, sealTo, sealingKeyFromSignature, sealingKeyMessage, sealingKeyV2FromSignature } from "@enclaus/core";
+import { boxHashAny, findOwnBox, openAnyText, parseSealingSecret, sealTo, sealingKeyFromSignature, sealingKeyMessage, sealingKeyV2FromSignature, sealingKeyV3FromSignature } from "@enclaus/core";
 import { createdAgreementFromReceipt, prepareAgreement, verifyCreatedAgreement } from "@enclaus/escrow";
 import { type Db, addBox, applyEvent, boxesOf } from "./db";
 import { type Env, currentAttestation } from "./enclave";
@@ -34,6 +39,27 @@ interface Requested {
 /** Which requested starter task to lock now: the oldest, never one Kestrel asked for. Pure, for tests. */
 export function pickToLock(rows: Requested[]): Requested | null {
   return rows.find((row) => row.worker.toLowerCase() !== KESTREL) ?? null;
+}
+
+/** Our own copy of a task's terms, opened with the wallet's sealing keys (v3 needs STARTER_SEALING_SECRET). */
+async function openOwnTerms(env: Env, db: Db, account: ReturnType<typeof privateKeyToAccount>, taskId: string): Promise<string | { problem: string }> {
+  const secretText = typeof env.STARTER_SEALING_SECRET === "string" ? env.STARTER_SEALING_SECRET.trim() : "";
+  const signature = await account.signMessage({ message: sealingKeyMessage(account.address) });
+  let v3 = null;
+  try {
+    v3 = secretText ? await sealingKeyV3FromSignature(signature, parseSealingSecret(secretText, account.address)) : null;
+  } catch (error) {
+    return { problem: `STARTER_SEALING_SECRET is not usable: ${(error as Error).message}` };
+  }
+  const keys = { v1: await sealingKeyFromSignature(signature), v2: await sealingKeyV2FromSignature(signature), v3 };
+  const rows = await boxesOf(db, taskId, "terms");
+  const own = findOwnBox(rows.map((row) => ({ to: row.recipient, row })), keys)?.row;
+  if (!own) return { problem: `our sealed copy of the terms was not found${secretText ? "" : " (STARTER_SEALING_SECRET is not set; a v3 copy needs it)"}` };
+  try {
+    return await openAnyText(JSON.parse(own.body), keys, `task-terms:${taskId}`);
+  } catch (error) {
+    return { problem: `our copy of the terms did not open: ${(error as Error).message}` };
+  }
 }
 
 async function state(db: Db, key: string): Promise<string | null> {
@@ -60,6 +86,11 @@ export async function approveStarterTasks(env: Env, db: Db): Promise<string> {
   ).results;
   const task = pickToLock(rows);
   if (!task) return rows.length ? "only Kestrel asked: not approved" : "nobody asked";
+
+  // Open our own copy of the terms first: if it cannot be opened (a v3 copy without STARTER_SEALING_SECRET),
+  // lock nothing, or the worker would be paid-for but unable to read the terms.
+  const terms = await openOwnTerms(env, db, account, task.id);
+  if (typeof terms !== "string") return `task ${task.id}: not locking, ${terms.problem}`;
 
   const chain = defineChain({ id: 4663, name: "Robinhood Chain", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [rpc] } } });
   const publicClient = createPublicClient({ chain, transport: http(rpc) });
@@ -91,16 +122,10 @@ export async function approveStarterTasks(env: Env, db: Db): Promise<string> {
   const created = createdAgreementFromReceipt(receipt);
   verifyCreatedAgreement(created, { payer: account.address, payee: task.worker as Address, amountUsdg: task.bounty_usdg, commitment: task.commitment as Hex });
 
-  // Seal the terms to the worker: open our own copy with the wallet's sealing key.
-  // The copy is format v1 or v2, depending on which SDK posted the task; the same signature gives both keys.
-  const signature = await account.signMessage({ message: sealingKeyMessage(account.address) });
-  const keys = { v1: await sealingKeyFromSignature(signature), v2: await sealingKeyV2FromSignature(signature) };
-  const own = (await boxesOf(db, task.id, "terms", keys.v2.keyId))[0] ?? (await boxesOf(db, task.id, "terms", keys.v1.publicKey))[0];
-  if (!own) return `task ${task.id}: locked in ${lockTx}, but our sealed copy of the terms was not found`;
-  const terms = await openAnyText(JSON.parse(own.body), keys, `task-terms:${task.id}`);
+  // Seal the terms to the worker (opened above, before any money moved).
   // Sealed in the format of the key the worker gave (v2 for current clients).
   const forWorker = await sealTo(terms, task.worker_key_v2 ?? task.worker_key, `task-terms:${task.id}`);
-  await addBox(db, { id: await boxHashAny(forWorker), task_id: task.id, kind: "terms", attempt: null, recipient: forWorker.to, body: JSON.stringify(forWorker) });
+  await addBox(db, { id: await boxHashAny(forWorker), task_id: task.id, kind: "terms", attempt: null, recipient: forWorker.to, body: JSON.stringify(forWorker), holder: "worker" });
   await applyEvent(db, task.id, "lock", { agreement_id: created.id.toString(), agreement_expires_at: Number(created.expiry), agreement_contract: created.contract, lock_tx: lockTx.toLowerCase() });
   await setState(db, guard, `${lockTx}|done`);
   return `task ${task.id}: locked ${task.bounty_usdg} USDG for ${task.worker} (${lockTx})`;

@@ -152,11 +152,11 @@ describe("tasks", () => {
 describe("boxes", () => {
   it("stores sealed boxes per task, kind and recipient", async () => {
     const task = await newTask();
-    await addBox(db, { id: "h1", task_id: task.id, kind: "terms", attempt: null, recipient: "arbiterkey", body: "{}" });
-    await addBox(db, { id: "h2", task_id: task.id, kind: "terms", attempt: null, recipient: "requesterkey", body: "{}" });
+    await addBox(db, { id: "h1", task_id: task.id, kind: "terms", attempt: null, recipient: "arbiterkey", body: "{}", holder: "arbiter" });
+    await addBox(db, { id: "h2", task_id: task.id, kind: "terms", attempt: null, recipient: "requesterkey", body: "{}", holder: "requester" });
     expect((await boxesOf(db, task.id, "terms")).map((b) => b.id)).toEqual(["h1", "h2"]);
     expect((await boxesOf(db, task.id, "terms", "requesterkey")).map((b) => b.id)).toEqual(["h2"]);
-    await expect(addBox(db, { id: "h1", task_id: task.id, kind: "terms", attempt: null, recipient: "x", body: "{}" })).rejects.toThrow();
+    await expect(addBox(db, { id: "h1", task_id: task.id, kind: "terms", attempt: null, recipient: "x", body: "{}", holder: "requester" })).rejects.toThrow();
   });
 
   it("findArbiterTerms: a terms box sealed to the arbiter's X-Wing (v2) key is found by its key id, not the v1 key", async () => {
@@ -164,7 +164,7 @@ describe("boxes", () => {
     const v1 = await generateKeyPair();
     const v2 = await generateXWingKeyPair();
     // A post seals the arbiter's terms box to v2 (the default since 2026-12-04); the recipient is stored as the v2 key id.
-    await addBox(db, { id: "t-arb", task_id: task.id, kind: "terms", attempt: null, recipient: await recipientIdOf(v2.publicKey), body: '{"v2":true}' });
+    await addBox(db, { id: "t-arb", task_id: task.id, kind: "terms", attempt: null, recipient: await recipientIdOf(v2.publicKey), body: '{"v2":true}', holder: "arbiter" });
     const arbiter = { sealingPublicKey: v1.publicKey, sealingPublicKeyV2: v2.publicKey };
     // The v1-only lookup (the bug) misses it; findArbiterTerms finds it via the v2 key id.
     expect((await boxesOf(db, task.id, "terms", v1.publicKey))[0]).toBeUndefined();
@@ -175,7 +175,7 @@ describe("boxes", () => {
     const task = await newTask();
     const v1 = await generateKeyPair();
     const v2 = await generateXWingKeyPair();
-    await addBox(db, { id: "t-v1", task_id: task.id, kind: "terms", attempt: null, recipient: v1.publicKey, body: '{"v1":true}' });
+    await addBox(db, { id: "t-v1", task_id: task.id, kind: "terms", attempt: null, recipient: v1.publicKey, body: '{"v1":true}', holder: "arbiter" });
     expect((await findArbiterTerms(db, task.id, { sealingPublicKey: v1.publicKey, sealingPublicKeyV2: v2.publicKey }))?.id).toBe("t-v1");
     // No box at all -> undefined.
     const empty = await newTask();

@@ -49,7 +49,9 @@ export class PrepareError extends Error {
 const NO_OP_EXPLOIT = "// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\ncontract Exploit { function run(address) external {} }\n";
 const PLACEHOLDER_SCENARIO = "\ncontract Scenario { function target() external view returns (address) { return address(0); } }\n";
 const DEFAULT_SCENARIO_ETH = "10";
-const FILLABLE = /^(address|bool|string|bytes|bytes32|u?int(8|16|32|64|128|256)?)$/;
+// Every bytesN and every integer width, as in surface.ts.
+const INT_WIDTH = "(8|16|24|32|40|48|56|64|72|80|88|96|104|112|120|128|136|144|152|160|168|176|184|192|200|208|216|224|232|240|248|256)";
+const FILLABLE = new RegExp("^(address|bool|string|bytes|bytes([1-9]|[12][0-9]|3[0-2])|u?int" + INT_WIDTH + "?)$");
 
 export const hasScenario = (source: string) => /\bcontract\s+Scenario\b/.test(source);
 
@@ -58,10 +60,23 @@ export const hasScenario = (source: string) => /\bcontract\s+Scenario\b/.test(so
  * compiler its pragma allows, so `^0.4.19` means 0.4.26 and `^0.5.0` means 0.5.17. Those older
  * compilers do not know `call{value: ...}` (0.6+), and 0.4's low-level call returns only a bool.
  * Versions before 0.4.22 (no `constructor`, no `abi.encodeWithSignature`) are not supported.
+ * 0.6 takes `call{value: ...}` (from 0.6.2) but still requires `public` on a constructor; 0.6.0 and
+ * 0.6.1 are not supported.
  */
-export type SolidityDialect = "0.4" | "0.5" | "modern";
+export type SolidityDialect = "0.4" | "0.5" | "0.6" | "modern";
 export function solidityDialect(source: string): SolidityDialect {
-  const pragma = source.match(/pragma\s+solidity\s+([^;]+);/)?.[1] ?? "";
+  // A flattened source has one pragma per original file and all of them must hold, so the strictest
+  // decides (UniswapV2Router02 starts with an interface's ">=0.5.0" before its own "=0.6.6").
+  const order: SolidityDialect[] = ["0.4", "0.5", "0.6", "modern"];
+  // forge flatten also merges them into one line ("=0.6.6 >=0.5.0 >=0.6.0"): each constraint counts,
+  // the strictest wins; across "||" alternatives the newest wins.
+  const lowest = (list: SolidityDialect[]) => list.reduce((low, d) => (order.indexOf(d) < order.indexOf(low) ? d : low), "modern" as SolidityDialect);
+  const highest = (list: SolidityDialect[]) => list.reduce((high, d) => (order.indexOf(d) > order.indexOf(high) ? d : high), "0.4" as SolidityDialect);
+  const ofPragma = (pragma: string) => highest(pragma.split("||").map((alternative) => lowest((alternative.match(/[<>=^~]*\s*\d+\.\d+(?:\.\d+)?/g) ?? []).map((part) => pragmaDialect(part.replace(/\s+/g, ""))))));
+  return lowest([...source.matchAll(/pragma\s+solidity\s+([^;]+);/g)].map((m) => ofPragma(m[1])));
+}
+
+function pragmaDialect(pragma: string): SolidityDialect {
   const upper = pragma.match(/<=?\s*0\.(\d+)\.(\d+)/);
   if (upper) {
     const minor = Number(upper[1]);
@@ -69,6 +84,7 @@ export function solidityDialect(source: string): SolidityDialect {
     const highest = exclusive ? minor - 1 : minor;
     if (highest <= 4) return "0.4";
     if (highest === 5) return "0.5";
+    if (highest === 6) return "0.6";
     return "modern";
   }
   // Caret or an exact version: the minor version is fixed. ">=0.4.x" alone allows the newest compiler.
@@ -76,27 +92,103 @@ export function solidityDialect(source: string): SolidityDialect {
   if (fixed && !/>/.test(pragma)) {
     if (fixed[2] === "4") return "0.4";
     if (fixed[2] === "5") return "0.5";
+    if (fixed[2] === "6") return "0.6";
   }
   return "modern";
 }
 
+/** Sends ETH as `{value: v}` (0.6.2 and later) rather than `.value(v)`. */
+const braceValue = (dialect: SolidityDialect) => dialect === "modern" || dialect === "0.6";
+
 /** `target.call(data)` with an optional value, in the dialect's syntax. */
 const lowLevelCall = (target: string, data: string, value: string | undefined, dialect: SolidityDialect) =>
-  dialect === "modern" ? `${target}.call${value ? `{value: ${value}}` : ""}(${data})` : `${target}.call${value ? `.value(${value})` : ""}(${data})`;
+  braceValue(dialect) ? `${target}.call${value ? `{value: ${value}}` : ""}(${data})` : `${target}.call${value ? `.value(${value})` : ""}(${data})`;
 
 /** Assigns the success flag of a low-level call: 0.4's call returns only a bool. */
 const assignCall = (flag: string, call: string, dialect: SolidityDialect) => (dialect === "0.4" ? `${flag} = ${call};` : `(${flag}, ) = ${call};`);
 const declareCall = (flag: string, call: string, dialect: SolidityDialect) => (dialect === "0.4" ? `bool ${flag} = ${call};` : `(bool ${flag}, ) = ${call};`);
 
+/** Names declared with `library` in the source (comments and strings stripped first, roughly). */
+export function librariesIn(source: string): Set<string> {
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "").replace(/"(?:[^"\\\n]|\\.)*"/g, "\"\"");
+  return new Set([...code.matchAll(/\blibrary\s+([A-Za-z_]\w*)/g)].map((m) => m[1]));
+}
+
+/**
+ * Library functions declared public or external, made internal, so the compiler inlines them into the
+ * contract instead of leaving a link placeholder in its bytecode. A verified contract that uses an
+ * external library (DexRouter, 2026-12-22) is deployed on chain with the library at a fixed address;
+ * a scan deploys from source with no library there, so the unlinked bytecode could not be sent at all.
+ * Calling a library function inline or by delegatecall runs the same code in the same storage, with
+ * the same msg.sender. Returns the source and how many functions were changed.
+ */
+export function inlineLibraryFunctions(source: string): { source: string; changed: number } {
+  // Same length as the source, with comments and strings blanked, so positions match.
+  const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, (m) => m.replace(/[^\n]/g, " "));
+  const edits: number[] = [];
+  for (const lib of code.matchAll(/\blibrary\s+[A-Za-z_]\w*\s*\{/g)) {
+    // The library body: from its opening brace to the matching closing one.
+    let depth = 0;
+    let end = lib.index! + lib[0].length - 1;
+    for (; end < code.length; end++) {
+      if (code[end] === "{") depth++;
+      else if (code[end] === "}" && --depth === 0) break;
+    }
+    const body = code.slice(lib.index!, end);
+    for (const fn of body.matchAll(/\bfunction\s+[A-Za-z_]\w*\s*\(/g)) {
+      // Skip the parameter list (it may hold function types with their own visibility), then read the
+      // header up to "returns", the body or the semicolon.
+      let i = lib.index! + fn.index! + fn[0].length;
+      for (let parens = 1; i < end && parens > 0; i++) {
+        if (code[i] === "(") parens++;
+        else if (code[i] === ")") parens--;
+      }
+      const tail = code.slice(i, end);
+      const stop = tail.search(/\breturns\b|[{;]/);
+      const visibility = /\b(public|external)\b/.exec(stop < 0 ? tail : tail.slice(0, stop));
+      if (visibility) edits.push(i + visibility.index, visibility[0].length);
+    }
+  }
+  let out = source;
+  for (let k = edits.length - 2; k >= 0; k -= 2) out = out.slice(0, edits[k]) + "internal" + out.slice(edits[k] + edits[k + 1]);
+  return { source: out, changed: edits.length / 2 };
+}
+
+/**
+ * A proxy's implementation, made scannable on its own. Behind a proxy, the implementation's constructor
+ * runs once for the bare implementation and its usual `_disableInitializers();` locks only that copy; the
+ * proxy's storage is set up through `initialize(...)`. Deployed fresh, the lock would make the Scenario's
+ * own initialize() revert and leave the contract unset (no owner, no roles), so the scan would test a
+ * state that never exists behind the proxy. The call is commented out (not the function), so the
+ * Scenario initializes it as the deployer, once, as the proxy did. Returns the source and how many calls
+ * were taken out.
+ */
+export function asProxyImplementation(source: string): { source: string; removed: number } {
+  // Comments and strings are matched first and kept as they are: OpenZeppelin's own Initializable docs
+  // show `_disableInitializers();` inside a /** */ comment, and a new comment there would end it early.
+  let removed = 0;
+  const out = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\b_disableInitializers\s*\(\s*\)\s*;/g, (match) => {
+    if (!match.startsWith("_disableInitializers")) return match;
+    removed++;
+    return `{} /* scan: behind a proxy, _disableInitializers() not called here */`;
+  });
+  return { source: out, removed };
+}
+
 /** Compiles the source (with a placeholder Scenario if it has none) and lists its contracts. */
 export async function inspectSource(source: string): Promise<ContractInfo[]> {
-  const compiled = await compile(hasScenario(source) ? source : source + PLACEHOLDER_SCENARIO, NO_OP_EXPLOIT);
+  // viaIrRetry: big live contracts (routers, aggregators) only build with the IR pipeline.
+  const compiled = await compile(hasScenario(source) ? source : source + PLACEHOLDER_SCENARIO, NO_OP_EXPLOIT, undefined, { viaIrRetry: true });
   try {
     if (!compiled.ok) {
       if (compiled.reason === "target") throw new PrepareError("does-not-compile", `the contract does not compile: ${compiled.message}`);
       throw new PrepareError(compiled.reason === "exploit" ? "exploit-does-not-compile" : "compiler-failed", compiled.message);
     }
     const dir = path.join(compiled.workdir, "out", "Target.sol");
+    // A library has bytecode in its artifact but cannot be created with `new`: never a target or a helper.
+    // (Standard OpenZeppelin proxies pull in StorageSlot, Address and ERC1967Utils; on 2026-12-21 a tie
+    // made StorageSlot the target of every proxy in the chain scan.)
+    const libraries = librariesIn(source);
     const contracts: ContractInfo[] = [];
     for (const file of await readdir(dir)) {
       const json = JSON.parse(await readFile(path.join(dir, file), "utf8"));
@@ -105,7 +197,7 @@ export async function inspectSource(source: string): Promise<ContractInfo[]> {
       contracts.push({
         name: file.replace(/\.json$/, ""),
         abi,
-        deployable: typeof json.bytecode?.object === "string" && json.bytecode.object.length > 2,
+        deployable: typeof json.bytecode?.object === "string" && json.bytecode.object.length > 2 && !libraries.has(file.replace(/\.json$/, "")),
         constructorInputs: ctor?.inputs ?? [],
         constructorPayable: ctor?.stateMutability === "payable",
       });
@@ -124,17 +216,37 @@ const contractType = (input: AbiParameter) => ((input as { internalType?: string
 /** The Solidity name of a struct input ("struct PonsV2LauncherToken.Socials" -> "PonsV2LauncherToken.Socials"), if any. */
 const structType = (input: AbiParameter) => (input.type === "tuple" ? ((input as { internalType?: string }).internalType ?? "").match(/^struct ([\w.]+)$/)?.[1] : undefined);
 const components = (input: AbiParameter) => ((input as { components?: readonly AbiParameter[] }).components ?? []);
-/** An input we can fill: a simple value, another contract from the same source, or a struct of those
- *  (Pons launcher tokens take their socials as a struct). Arrays are not filled. */
+/** A constructor array of a simple value type ("uint8[]", "address[3]"): its element type and length
+ *  (one element for a dynamic array). string[] and bytes[] are left out: before 0.8 they need ABI coder v2. */
+const ARRAY = /^(address|bool|bytes([1-9]|[12][0-9]|3[0-2])|u?int(8|16|24|32|40|48|56|64|72|80|88|96|104|112|120|128|136|144|152|160|168|176|184|192|200|208|216|224|232|240|248|256)?)\[([1-8])?\]$/;
+const arrayOf = (input: AbiParameter): { element: string; length: number; fixed: boolean } | undefined => {
+  const match = ARRAY.exec(input.type);
+  return match ? { element: match[1], length: match[4] ? Number(match[4]) : 1, fixed: match[4] !== undefined } : undefined;
+};
+/** An input we can fill: a simple value, another contract from the same source, a struct of those
+ *  (Pons launcher tokens take their socials as a struct), or a constructor array of a simple value type
+ *  (PythOracle takes its expected properties as uint8[]). */
 const fillable = (input: AbiParameter): boolean =>
-  FILLABLE.test(input.type) || contractType(input) !== undefined || (structType(input) !== undefined && components(input).length > 0 && components(input).every(fillable));
+  FILLABLE.test(input.type) || contractType(input) !== undefined || arrayOf(input) !== undefined || (structType(input) !== undefined && components(input).length > 0 && components(input).every(fillable));
 
 /**
  * The contract to attack when the source has no Scenario. A contract that takes other contracts in
  * its constructor (a vault taking its token) is usually the one holding value, so it wins; then the
  * one with the most state-changing functions; ties go to the contract declared last.
+ *
+ * `wanted`: the contract the caller named (a scan by address passes the verified contract's name).
+ * Then that contract is the target or nothing is: a flattened source holds many deployable contracts
+ * (helpers, adapters, bases), and scanning another one while the answer names this one would report a
+ * check that never happened (live 2026-12-22: USDG's scan deployed SupplyControl).
  */
-export function pickTarget(contracts: ContractInfo[]): ContractInfo {
+export function pickTarget(contracts: ContractInfo[], wanted?: string): ContractInfo {
+  if (wanted !== undefined) {
+    const named = contracts.find((c) => c.name === wanted && c.name !== "Scenario");
+    if (!named) throw new PrepareError("no-deployable-contract", `the source has no contract named ${wanted}, so it was not scanned`);
+    if (!named.deployable) throw new PrepareError("no-deployable-contract", `${wanted} is abstract, an interface or a library, so it cannot be deployed on its own to scan`);
+    if (!named.constructorInputs.every(fillable)) throw new PrepareError("no-deployable-contract", `${wanted}'s constructor takes arguments of types the scan cannot fill (arrays or other complex types), so it was not deployed`);
+    return named;
+  }
   const candidates = contracts
     .filter((c) => c.name !== "Scenario" && c.deployable && c.constructorInputs.every(fillable))
     .map((c, index) => ({ c, index, score: c.constructorInputs.filter((input) => contractType(input)).length * 100 + stateChanging(c.abi).length }));
@@ -155,6 +267,8 @@ function argumentFor(input: AbiParameter, index: number, deployed: Map<string, s
   if (type === "bytes") return 'bytes("")';
   // Unguessable: a fixed small value here would be one an exploit could simply guess.
   if (type === "bytes32") return `keccak256(abi.encodePacked("enclaus-scan-secret", block.timestamp, uint256(${index})))`;
+  // A shorter bytesN keeps the first bytes of the same unguessable hash (an explicit conversion every dialect accepts).
+  if (/^bytes\d+$/.test(type)) return `${type}(keccak256(abi.encodePacked("enclaus-scan-secret", block.timestamp, uint256(${index}))))`;
   // Large enough to look like a real supply or cap, small enough to fit the type.
   const bits = Number(type.replace(/^u?int/, "") || "256");
   if (type.startsWith("uint")) return bits >= 128 ? `${type}(1000000 ether)` : `${type}(100)`;
@@ -204,11 +318,47 @@ export function helperFor(hint: string, helpers: ContractInfo[], allowSingle: bo
 const constructorHeader = (dialect: SolidityDialect) => (dialect === "modern" ? "constructor() payable {" : "constructor() public payable {");
 
 /**
+ * How the Scenario fills constructor arguments. "plain" first; the others are fallbacks, tried only when
+ * the plain setup reverts (chain scan, 2026-12-23):
+ * - "small": every integer is 1. A fee share or a basis-point argument has a maximum, and 100 (or
+ *   1,000,000 ether) is over it (PonsLaunchLocker: share > 50 reverts).
+ * - "stubs": as "small", and an address argument that is not an owner or a recipient gets a stub
+ *   contract that answers any call with zeros, rather than the Scenario, which has no code while its
+ *   constructor runs (Seaport and PitBoysMine call theirs from the constructor). 0.6 and later only.
+ */
+export type ScenarioSetup = "plain" | "small" | "stubs";
+
+/** Address arguments that name a person or a role: these stay the Scenario (the deployer), never a stub. */
+const PERSONAL_ADDRESS = /owner|admin|govern|recipient|receiver|treasury|beneficiary|signer|guardian|operator|manager|minter|fee|wallet|dev|team|to$/i;
+
+/** Answers any call (and any ETH) with 256 zero bytes from fresh memory, which decodes as zero, false or the zero address. */
+const STUB = `
+
+// Added by the Enclaus scan API: stands in for a contract the target calls from its constructor.
+contract EnclausScanStub {
+    fallback() external payable {
+        assembly { return(mload(0x40), 256) }
+    }
+}
+`;
+
+/**
  * A Scenario that deploys `target` and the contracts its constructor needs (the deployer is the
  * Scenario, not the attacker), does the target's usual setup, gives it some of any token the
  * Scenario can mint, and gives it the scenario's ETH as other users' funds.
  */
-export function scenarioFor(target: ContractInfo, contracts: ContractInfo[] = [target], dialect: SolidityDialect = "modern"): string {
+export function scenarioFor(target: ContractInfo, contracts: ContractInfo[] = [target], dialect: SolidityDialect = "modern", setup: ScenarioSetup = "plain"): string {
+  const stubs = setup === "stubs" && (dialect === "modern" || dialect === "0.6");
+  let stubUsed = false;
+  /** A constructor argument under the chosen setup. */
+  const constructorArgument = (input: AbiParameter, index: number, deployed: Map<string, string>): string => {
+    if (setup !== "plain" && /^u?int\d*$/.test(input.type) && !contractType(input)) return `${input.type}(1)`;
+    if (stubs && input.type === "address" && !contractType(input) && !PERSONAL_ADDRESS.test(input.name ?? "")) {
+      stubUsed = true;
+      return "address(stub)";
+    }
+    return argumentFor(input, index, deployed);
+  };
   const byName = new Map(contracts.map((c) => [c.name, c]));
   const order: ContractInfo[] = [];
   const visit = (c: ContractInfo, depth: number) => {
@@ -240,11 +390,21 @@ export function scenarioFor(target: ContractInfo, contracts: ContractInfo[] = [t
   order.forEach((c, i) => {
     const variable = `c${i}`;
     const args = c.constructorInputs
-      .map((input, k) => (c === target && constructorHelpers[k] && helperVariables.has(constructorHelpers[k].name) ? `address(${helperVariables.get(constructorHelpers[k].name)})` : argumentFor(input, k, deployed)))
+      .map((input, k) => {
+        if (c === target && constructorHelpers[k] && helperVariables.has(constructorHelpers[k].name)) return `address(${helperVariables.get(constructorHelpers[k].name)})`;
+        // An array needs its own memory variable, declared before the contract is created.
+        const array = arrayOf(input);
+        if (!array) return constructorArgument(input, k, deployed);
+        const name = `a${i}_${k}`;
+        const element = { ...input, type: array.element, internalType: undefined } as AbiParameter;
+        lines.push(array.fixed ? `        ${input.type} memory ${name};` : `        ${input.type} memory ${name} = new ${array.element}[](${array.length});`);
+        for (let n = 0; n < array.length; n++) lines.push(`        ${name}[${n}] = ${constructorArgument(element, k * 10 + n, deployed)};`);
+        return name;
+      })
       .join(", ");
     const payable = c === target && c.constructorPayable;
     // 0.4 and 0.5 send ETH with a constructor as `new C.value(v)(args)`.
-    const creation = !payable ? `new ${c.name}(${args})` : dialect === "modern" ? `new ${c.name}{value: msg.value}(${args})` : `new ${c.name}.value(msg.value)(${args})`;
+    const creation = !payable ? `new ${c.name}(${args})` : braceValue(dialect) ? `new ${c.name}{value: msg.value}(${args})` : `new ${c.name}.value(msg.value)(${args})`;
     lines.push(`        ${c.name} ${variable} = ${creation};`);
     deployed.set(c.name, variable);
   });
@@ -270,7 +430,9 @@ export function scenarioFor(target: ContractInfo, contracts: ContractInfo[] = [t
   // ETH as other users' funds: payable constructor took it; otherwise a payable function without
   // arguments, then one with simple arguments (deposit(address) and the like), then a plain transfer.
   if (!target.constructorPayable) lines.push(...fundingLines(target.abi, dialect));
-  return `
+  // The stub is deployed first, so every constructor above can call it.
+  if (stubUsed) lines.unshift("        EnclausScanStub stub = new EnclausScanStub();");
+  return `${stubUsed ? STUB : ""}
 
 // Added by the Enclaus scan API: deploys ${target.name}${order.length > 1 ? ` (and ${order.filter((c) => c !== target).map((c) => c.name).join(", ")})` : ""}, does its usual setup and gives it the scenario's funds.
 contract Scenario {
@@ -379,7 +541,7 @@ export function likelyConditions(given: Condition | null, contracts: ContractInf
 }
 
 /** Everything a scan needs, from a forgiving request. Throws PrepareError when nothing can be scanned. */
-export async function prepareScan(request: { source: string; scenarioEth?: string; condition?: Condition | null }): Promise<Prepared> {
+export async function prepareScan(request: { source: string; scenarioEth?: string; condition?: Condition | null; /** See pickTarget: the only contract to deploy. */ targetName?: string }): Promise<Prepared> {
   const notes: string[] = [];
   // The source as sent first, then repairs of common mangling (fences, escaped or lost line breaks):
   // the first one that compiles is scanned. If none does, the error is the one for the source as sent.
@@ -398,12 +560,36 @@ export async function prepareScan(request: { source: string; scenarioEth?: strin
     }
   }
   if (!contracts) throw firstError;
+  // External library functions leave a link placeholder the scan cannot deploy: inline them, if the
+  // result still compiles (otherwise keep the source as sent and let the setup report what happens).
+  const inlined = inlineLibraryFunctions(sent);
+  if (inlined.changed > 0) {
+    try {
+      contracts = await inspectSource(inlined.source);
+      sent = inlined.source;
+      notes.push(`The source calls ${inlined.changed} public or external library function${inlined.changed === 1 ? "" : "s"}; the scan made them internal so they are compiled into the contract (deployed from source, no library is linked).`);
+    } catch (error) {
+      if (!(error instanceof PrepareError)) throw error;
+    }
+  }
   let source = sent;
   const fallbackSources: { source: string; note: string; ownSetup?: boolean }[] = [];
   if (!hasScenario(source)) {
-    const target = pickTarget(contracts);
-    source += scenarioFor(target, contracts, solidityDialect(source));
+    const target = pickTarget(contracts, request.targetName);
+    const dialect = solidityDialect(source);
+    const plainScenario = scenarioFor(target, contracts, dialect);
+    source += plainScenario;
     notes.push(`The source had no Scenario contract, so the scan deployed ${target.name} itself${target.constructorInputs.length ? " with simple constructor values" : ""}.`);
+    // Tried only when this setup reverts: small numbers, then stubs for addresses the constructor calls.
+    let previous = plainScenario;
+    for (const [setup, note] of [
+      ["small", `The setup with simple constructor values reverted, so the scan deployed ${target.name} with every number set to 1 (some arguments have a maximum).`],
+      ["stubs", `The setup with simple constructor values reverted, so the scan deployed ${target.name} with numbers set to 1 and a stub contract for the addresses its constructor calls.`],
+    ] as const) {
+      const scenario = scenarioFor(target, contracts, dialect, setup);
+      if (scenario !== previous) fallbackSources.push({ source: sent + scenario, note });
+      previous = scenario;
+    }
   } else {
     const caller = contracts.find((c) => c.name === "Scenario");
     if (caller && !caller.constructorPayable && caller.constructorInputs.length === 0) {
@@ -414,7 +600,7 @@ export async function prepareScan(request: { source: string; scenarioEth?: strin
     }
     // Last resort: set the contract up ourselves, ignoring the caller's Scenario (kept, unused, as CallerScenario).
     try {
-      const target = pickTarget(contracts);
+      const target = pickTarget(contracts, request.targetName);
       const renamed = sent.replace(/\bcontract\s+Scenario\b/, "contract CallerScenario");
       fallbackSources.push({ source: renamed + scenarioFor(target, contracts, solidityDialect(sent)), note: `Your Scenario could not be deployed, or found nothing, so the scan deployed ${target.name} itself instead.`, ownSetup: true });
     } catch {

@@ -3,12 +3,13 @@
 
 import { createHash } from "node:crypto";
 import type { Address } from "viem";
+import type { Artifact } from "./compile.ts";
 import { type Condition, validateCondition } from "@enclaus/core";
-import { compile, removeWorkdir } from "./compile.ts";
-import { type RunResult, type TargetSpec, executeRun, executeRunMulti } from "./execute.ts";
+import { type CompileOptions, type CompileResult, compile, compileExploits, removeWorkdir } from "./compile.ts";
+import { type RunResult, type TargetSpec, executeRun, executeRunMulti, readTargetStorage } from "./execute.ts";
 
 export { EXPLOIT_FLOAT } from "./execute.ts";
-export { type Artifact, type FlattenResult, compile, flattenSources, removeWorkdir } from "./compile.ts";
+export { type Artifact, type CompileOptions, type FlattenResult, STACK_TOO_DEEP, basesFirst, compile, flattenSources, removeWorkdir } from "./compile.ts";
 export { type CheckedTree, MAX_LEVELS_UP, SourcePathError, checkSourceTree, checkSingleSource, importPathsOf, resolveImport } from "./source-paths.ts";
 export type { RunResult } from "./execute.ts";
 
@@ -20,6 +21,10 @@ export interface CheckInput {
   target: TaskTarget;
   condition: Condition;
   exploitSource: string;
+  /** Scans only (see CompileOptions.viaIrRetry); also lifts the code size limit on the local chain (ChainOptions.noCodeSizeLimit). The arbiter never sets it. */
+  viaIrRetry?: boolean;
+  /** Scans only: see compileForCheck. The arbiter never sets it. */
+  reuseTargetBuild?: boolean;
 }
 
 export type Outcome =
@@ -71,6 +76,93 @@ export function summarizeReplay(verdict: Verdict): ReplayReport {
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
+const NO_OP_EXPLOIT = "// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\ncontract Exploit { function run(address) external {} }\n";
+
+type TargetBuild = { ok: true; scenario: Artifact } | { ok: false; message: string };
+/** Target source (+ build options) -> its built Scenario, or why it does not compile. Small and bounded:
+ *  a scan uses one target (plus a few fallback setups). Tool failures (timeouts) are never kept. */
+const targetBuilds = new Map<string, TargetBuild>();
+const MAX_TARGET_BUILDS = 8;
+
+async function targetBuild(source: string, options: CompileOptions): Promise<TargetBuild | "tool"> {
+  const key = sha256(`${options.viaIrRetry === true}\n${source}`);
+  const known = targetBuilds.get(key);
+  if (known) return known;
+  const compiled = await compile(source, NO_OP_EXPLOIT, undefined, options);
+  await removeWorkdir(compiled.workdir);
+  let build: TargetBuild;
+  if (compiled.ok) build = { ok: true, scenario: compiled.scenario! };
+  else if (compiled.reason === "target") build = { ok: false, message: compiled.message };
+  else return "tool";
+  if (targetBuilds.size >= MAX_TARGET_BUILDS) targetBuilds.delete(targetBuilds.keys().next().value!);
+  targetBuilds.set(key, build);
+  return build;
+}
+
+/** Exploit source hash -> its build, filled by prebuildExploits. Bounded: one scan's candidates. */
+const exploitBuilds = new Map<string, Artifact>();
+const MAX_EXPLOIT_BUILDS = 256;
+
+/**
+ * Scans only: builds a scan's candidate exploits in one forge run ahead of the checks, so each check
+ * with reuseTargetBuild starts from a built exploit instead of running forge again. Every exploit must
+ * stand alone. Returns how many were built; 0 when the batch did not build (each is then built when it
+ * is checked, as before).
+ */
+export async function prebuildExploits(sources: string[]): Promise<number> {
+  const missing = [...new Set(sources)].filter((source) => !exploitBuilds.has(sha256(source)));
+  if (missing.length === 0) return sources.length;
+  const built = await compileExploits(missing);
+  if (!built) return 0;
+  missing.forEach((source, i) => {
+    if (exploitBuilds.size >= MAX_EXPLOIT_BUILDS) exploitBuilds.delete(exploitBuilds.keys().next().value!);
+    exploitBuilds.set(sha256(source), built[i]);
+  });
+  return sources.length;
+}
+
+/**
+ * compile(), but with `reuse` the target is built once per source and only the exploit is built for
+ * each check. A big live contract takes tens of seconds to compile, and a scan checks up to 40
+ * candidates against the same target. Only for exploits that stand alone (Kestrel's own candidates
+ * import nothing and name no target type); an exploit that does not build alone is built with the
+ * target as before. Scans only: the arbiter always builds the worker's exploit together with the target.
+ */
+async function compileForCheck(targetSource: string | undefined, exploitSource: string, options: CompileOptions, reuse: boolean): Promise<CompileResult> {
+  if (!reuse || targetSource === undefined) return compile(targetSource, exploitSource, undefined, options);
+  const build = await targetBuild(targetSource, options);
+  if (build === "tool") return compile(targetSource, exploitSource, undefined, options);
+  if (!build.ok) return { ok: false, reason: "target", message: build.message, workdir: "" };
+  const prebuilt = exploitBuilds.get(sha256(exploitSource));
+  if (prebuilt) return { ok: true, scenario: build.scenario, exploit: prebuilt, workdir: "" };
+  const alone = await compile(undefined, exploitSource);
+  if (alone.ok) return { ok: true, scenario: build.scenario, exploit: alone.exploit, workdir: alone.workdir };
+  await removeWorkdir(alone.workdir);
+  return compile(targetSource, exploitSource, undefined, options);
+}
+
+/**
+ * The first `count` storage words of the target a source task deploys, as 32-byte hex, slot 0 first.
+ * Throws when the source does not compile or its Scenario reverts, like a run would.
+ */
+export async function probeStorage(source: string, scenarioEth: string, count = 16, options: CompileOptions = {}): Promise<`0x${string}`[]> {
+  // Scans build the target once (compileForCheck); the probe uses and fills the same build.
+  if (options.viaIrRetry === true) {
+    const build = await targetBuild(source, options);
+    if (build !== "tool") {
+      if (!build.ok) throw new Error(build.message);
+      return (await readTargetStorage(build.scenario, scenarioEth, count, true)).words;
+    }
+  }
+  const compiled = await compile(source, NO_OP_EXPLOIT, undefined, options);
+  try {
+    if (!compiled.ok) throw new Error(compiled.message);
+    return (await readTargetStorage(compiled.scenario!, scenarioEth, count, options.viaIrRetry === true)).words;
+  } finally {
+    await removeWorkdir(compiled.workdir);
+  }
+}
+
 export async function checkTask(input: CheckInput): Promise<Verdict> {
   const started = Date.now();
   validateCondition(input.condition);
@@ -84,7 +176,7 @@ export async function checkTask(input: CheckInput): Promise<Verdict> {
     durationMs: Date.now() - started,
   });
 
-  const compiled = await compile(input.target.kind === "source" ? input.target.source : undefined, input.exploitSource);
+  const compiled = await compileForCheck(input.target.kind === "source" ? input.target.source : undefined, input.exploitSource, { viaIrRetry: input.viaIrRetry === true }, input.reuseTargetBuild === true);
   try {
     if (!compiled.ok) {
       if (compiled.reason === "target") return done("invalid-task", `Target does not compile: ${compiled.message}`);
@@ -94,7 +186,7 @@ export async function checkTask(input: CheckInput): Promise<Verdict> {
 
     const target: TargetSpec =
       input.target.kind === "source"
-        ? { kind: "source", scenario: compiled.scenario!, scenarioEth: input.target.scenarioEth }
+        ? { kind: "source", scenario: compiled.scenario!, scenarioEth: input.target.scenarioEth, noCodeSizeLimit: input.viaIrRetry === true }
         : input.target;
 
     const runs: RunResult[] = [];
@@ -119,6 +211,10 @@ export interface AnyCheckInput {
   target: TaskTarget;
   conditions: Condition[];
   exploitSource: string;
+  /** Scans only (see CompileOptions.viaIrRetry and ChainOptions.noCodeSizeLimit). */
+  viaIrRetry?: boolean;
+  /** Scans only: see compileForCheck. */
+  reuseTargetBuild?: boolean;
 }
 
 export interface AnyVerdict {
@@ -150,16 +246,18 @@ export async function checkTaskAny(input: AnyCheckInput): Promise<AnyVerdict> {
   if (conditions.length === 0) return done("invalid-task", "no valid condition to check");
   if (input.target.kind !== "source") return done("invalid-task", "checkTaskAny supports source targets only");
 
-  const compiled = await compile(input.target.source, input.exploitSource);
+  const compiled = await compileForCheck(input.target.source, input.exploitSource, { viaIrRetry: input.viaIrRetry === true }, input.reuseTargetBuild === true);
   try {
     if (!compiled.ok) {
       if (compiled.reason === "target") return done("invalid-task", `Target does not compile: ${compiled.message}`);
       if (compiled.reason === "tool") return done("inconsistent", compiled.message);
       return done("invalid-exploit", `Exploit does not compile: ${compiled.message}`);
     }
-    const target: TargetSpec = { kind: "source", scenario: compiled.scenario!, scenarioEth: input.target.scenarioEth };
-    const first = await executeRunMulti(target, compiled.exploit, conditions);
-    const second = await executeRunMulti(target, compiled.exploit, conditions);
+    const target: TargetSpec = { kind: "source", scenario: compiled.scenario!, scenarioEth: input.target.scenarioEth, noCodeSizeLimit: input.viaIrRetry === true };
+    // Each run has its own fresh chain, so scans (reuseTargetBuild) run the two side by side.
+    const [first, second] = input.reuseTargetBuild === true
+      ? await Promise.all([executeRunMulti(target, compiled.exploit, conditions), executeRunMulti(target, compiled.exploit, conditions)])
+      : [await executeRunMulti(target, compiled.exploit, conditions), await executeRunMulti(target, compiled.exploit, conditions)];
     let anyValid = false;
     for (let i = 0; i < conditions.length; i++) {
       const a = first[i];

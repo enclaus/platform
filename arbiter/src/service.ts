@@ -4,7 +4,8 @@
 //   GET  /attestation   public keys + mode. In TDX mode also the Intel TDX quote whose report data
 //                       binds these keys, dstack's event log and the deployed app-compose document.
 //   POST /check         { taskId, attempt, worker?, terms: SealedBox, exploit: SealedBox }
-//                       -> { verdict, signature, signer, details: SealedBox (to the requester) }
+//                       -> { verdict, signature, signer, pqSignature, details: SealedBox (to the requester) }
+//                       pqSignature (0.6.0): ML-DSA-65 over the canonical verdict bytes, key in /attestation.
 //                       `worker` (the submitting wallet) is signed into the verdict; /attest then only
 //                       releases to an agreement that pays that wallet. Contest terms require it.
 //
@@ -27,6 +28,7 @@ import {
   openAnyText,
   reportDataOf,
   sealTo,
+  signVerdictPq,
   validateTerms,
   verdictToJson,
   verdictTypedData,
@@ -37,7 +39,7 @@ import type { ArbiterKeys } from "./keys.ts";
 import { SettlementError, type SettlementStore, settle } from "./settle.ts";
 
 const MAX_BODY_BYTES = 1_000_000;
-export const ARBITER_VERSION = "0.5.0";
+export const ARBITER_VERSION = "0.6.0";
 
 export interface ServiceOptions {
   keys: ArbiterKeys;
@@ -85,8 +87,10 @@ export function createArbiterService(options: ServiceOptions): Server {
     sealingPublicKeyV2: options.keys.sealingV2.publicKey,
     sealingKeyIdV2: options.keys.sealingV2.keyId,
     signer: options.keys.signer.address,
+    // ML-DSA-65 key for the post-quantum verdict signature (pqSignature in /check).
+    verdictPublicKeyPq: options.keys.verdictPq.publicKey,
     // What the TDX quote's report data commits to (first 32 of its 64 bytes): all public keys, so none can be swapped.
-    reportData: reportDataOf(options.keys.sealingPublicKey, options.keys.signer.address, options.keys.sealingV2.publicKey),
+    reportData: reportDataOf(options.keys.sealingPublicKey, options.keys.signer.address, options.keys.sealingV2.publicKey, options.keys.verdictPq.publicKey),
     quote: options.quote?.quote ?? null,
     eventLog: options.quote?.eventLog ?? null,
     appCompose: options.quote?.appCompose ?? null,
@@ -151,6 +155,7 @@ export function createArbiterService(options: ServiceOptions): Server {
       ...(worker ? { worker } : {}),
     };
     const signature = await options.keys.signer.signTypedData(verdictTypedData(verdict));
+    const pqSignature = signVerdictPq(verdict, options.keys.verdictPq.secretKey);
     // Remember true verdicts: /attest will only ever pay out for one of these.
     if (result.outcome === "condition-true" && options.settlements) {
       await options.settlements.put({ taskId, attempt, commitment: verdict.commitment, worker, verdictAt: new Date().toISOString() });
@@ -161,7 +166,7 @@ export function createArbiterService(options: ServiceOptions): Server {
       terms.requesterKey,
       `verdict:${taskId}:${attempt}`,
     );
-    return { verdict: verdictToJson(verdict), signature, signer: options.keys.signer.address, details };
+    return { verdict: verdictToJson(verdict), signature, signer: options.keys.signer.address, pqSignature, details };
   }
 
   return createServer(async (req, res) => {

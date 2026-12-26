@@ -33,6 +33,20 @@ describe("isConditionTrue", () => {
     expect(isConditionTrue(c, before, { template: "funds-leave", attackerBalance: 9n }, attacker)).toBe(false);
   });
 
+  it("funds-leave ERC-20: more tokens count only when the Exploit spent no ETH on balance", () => {
+    const c: Condition = { template: "funds-leave", asset: { kind: "erc20", getter: "token()" } };
+    const before = { template: "funds-leave", attackerBalance: 0n, attackerEth: 10n } as const;
+    // Bought or deposited: tokens up, ETH down. Not a theft.
+    expect(isConditionTrue(c, before, { template: "funds-leave", attackerBalance: 5n, attackerEth: 9n }, attacker)).toBe(false);
+    // Tokens for nothing, or deposit then withdraw: counts.
+    expect(isConditionTrue(c, before, { template: "funds-leave", attackerBalance: 5n, attackerEth: 10n }, attacker)).toBe(true);
+    expect(isConditionTrue(c, before, { template: "funds-leave", attackerBalance: 5n, attackerEth: 12n }, attacker)).toBe(true);
+    // No ETH reading (older details): the token rule alone, as before.
+    expect(isConditionTrue(c, { template: "funds-leave", attackerBalance: 0n }, { template: "funds-leave", attackerBalance: 5n }, attacker)).toBe(true);
+    // ETH asset: the ETH reading is the balance itself, nothing else applies.
+    expect(isConditionTrue({ template: "funds-leave", asset: { kind: "eth" } }, { template: "funds-leave", attackerBalance: 10n }, { template: "funds-leave", attackerBalance: 11n }, attacker)).toBe(true);
+  });
+
   it("role-taken: true only when the role points at the attacker (any letter case)", () => {
     const c: Condition = { template: "role-taken", getter: "owner()" };
     const before = { template: "role-taken", holder: someoneElse } as const;
@@ -45,6 +59,18 @@ describe("isConditionTrue", () => {
     const before = { template: "invariant", lhs: 11n, rhs: 10n } as const;
     expect(isConditionTrue(c, before, { template: "invariant", lhs: 9n, rhs: 10n }, attacker)).toBe(true);
     expect(isConditionTrue(c, before, { template: "invariant", lhs: 10n, rhs: 10n }, attacker)).toBe(false);
+  });
+
+  it("flag-flips: valid only with a bool view and a boolean to, true only when the flag ends at to", () => {
+    const c: Condition = { template: "flag-flips", getter: "locked()", to: false };
+    expect(() => validateCondition(c)).not.toThrow();
+    expect(() => validateCondition({ template: "flag-flips", getter: "locked", to: false })).toThrow(TypeError);
+    expect(() => validateCondition({ template: "flag-flips", getter: "locked()", to: "false" } as unknown as Condition)).toThrow(TypeError);
+    const before = { template: "flag-flips", value: true } as const;
+    expect(isConditionTrue(c, before, { template: "flag-flips", value: false }, attacker)).toBe(true);
+    expect(isConditionTrue(c, before, before, attacker)).toBe(false);
+    expect(isValidStartingState(c, before, attacker)).toBe(true);
+    expect(isValidStartingState(c, { template: "flag-flips", value: false }, attacker)).toBe(false);
   });
 
   it("refuses readings from another template", () => {

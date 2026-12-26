@@ -16,7 +16,8 @@
     border-right: 1px solid var(--hairline-soft);
   }
   .wordmark { font: 700 19px/1 var(--font-display); font-stretch: 112%; font-variation-settings: "wdth" 112; letter-spacing: -0.02em; color: var(--cream); text-decoration: none; }
-  .side-nav { display: grid; gap: 2px; }
+  /* On short windows the menu scrolls, so the wallet (Sign in) below it always stays in view. */
+  .side-nav { display: grid; gap: 2px; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--hairline-soft) transparent; }
   .side-nav a {
     display: flex;
     justify-content: space-between;
@@ -317,6 +318,7 @@ a.filter { display: inline-flex; align-items: center; text-decoration: none; }
 .filter[aria-current="page"] { background: var(--cream); border-color: var(--cream); color: var(--ink); }
 .opened { margin-top: var(--space-5); padding-top: var(--space-5); border-top: 1px solid var(--hairline-soft); }
 .opened h3 { margin: 0 0 var(--space-3); font: 700 11px/1 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--cream); }
+.opened .hint { overflow-wrap: anywhere; } /* the backup file name holds a whole wallet address */
 
 /* Selects: our own caret (Phosphor caret-down) with room around it, instead of the browser's arrow
    pressed against the border. */
@@ -400,6 +402,14 @@ table.data--static td.num { white-space: nowrap; }
 .precheck-verify--fail { border-color: rgb(237 70 45 / 0.5); }
 .precheck-verify p { margin: 0; }
 .precheck-verify code { word-break: break-all; }
+/* A could-not-check answer: the stopped step, the reason and what to do next, one under the other. */
+.precheck-verify--stack { flex-direction: column; gap: var(--space-2); }
+.form-error--stack { display: grid; gap: var(--space-2); }
+.form-error--stack p { margin: 0; }
+.precheck-step { font: 700 11px/1.4 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
+/* Link to a shared scan result under an address scan answer (AddressScan). */
+.share-result { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-4); }
+.share-result .hint { flex-basis: 100%; margin: 0; }
 .field label.precheck-check { display: flex; align-items: center; gap: var(--space-2); font: 400 13px/1.4 var(--font-text); letter-spacing: 0; text-transform: none; color: var(--muted); }
 .precheck-check input { flex: none; width: 16px; height: 16px; min-height: 0; padding: 0; }
 .precheck-answer { margin-top: var(--space-4); }
@@ -418,3 +428,10 @@ table.scan-board td.mono a:hover { text-decoration: underline; }
 .scan-board-cta { margin: var(--space-5) 0 0; }
 table.scan-board .scan-board-masked b { color: var(--muted); letter-spacing: 0; }
 table.scan-board .scan-board-worked { color: var(--cream); font-weight: 700; }
+.scan-board-correction { margin: var(--space-4) 0; max-width: 72ch; padding: var(--space-3) var(--space-4); border-left: 2px solid var(--cream); color: var(--cream); }
+table.scan-board tr.scan-board-void td { color: var(--muted); }
+table.scan-board tr.scan-board-void td b { color: var(--muted); font-weight: 400; }
+
+/* Top-up from Base or Arbitrum (components/TopUp.tsx) */
+.topup { display: grid; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--hairline-soft); }
+.topup__row { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: var(--space-3); }

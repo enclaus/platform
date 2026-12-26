@@ -7,12 +7,13 @@ import { useEffect, useMemo, useState } from "react";
 import { type Address, type Hex, isAddress } from "viem";
 import { type ArbiterAttestationDoc, type Condition, type Measure, type TaskTerms, commitmentOfTerms, randomSalt, sealTo, v4PositionLiquiditySlot, validateTerms } from "@enclaus/core";
 import { callApi } from "@/lib/client/api";
-import { sealingPlan, unlockKey } from "@/lib/client/keys";
+import { SealingSecretNeeded, sealingPlan } from "@/lib/client/keys";
 import { errorText, readOnRobinhood } from "@/lib/client/wallet";
 import { type ImportedDraft, parseTaskDraft } from "@/lib/task-draft-import";
 import { type PrefillFrom, takePrefill, withScenarioStarter } from "@/lib/task-prefill";
 import { usdg } from "@/lib/task-view";
 import { BrowserCheckLine, useBrowserVerify } from "./BrowserVerify";
+import { SealingSecretPanel } from "./SealingSecretPanel";
 import { Select } from "./Select";
 
 type Template = Condition["template"];
@@ -76,6 +77,8 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
 
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Set when sealing needs the wallet's sealing secret first (lib/client/keys.ts, components/SealingSecretPanel.tsx).
+  const [secretNeed, setSecretNeed] = useState<SealingSecretNeeded["need"] | null>(null);
   // Set when the contract came from the pre-check or the chat (lib/task-prefill.ts): it never left this tab.
   const [handoff, setHandoff] = useState<PrefillFrom | null>(null);
   // Import a draft (lib/task-draft-import.ts): pasted or read from a local file, parsed here, never sent.
@@ -159,7 +162,8 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
       const drop = minDrop.trim();
       return { template, measure: typeof measure === "string" ? { kind: "eth" } : measure, ...(drop && drop !== "1" ? { minDrop: drop } : {}) };
     }
-    return { template, asset: assetKind === "eth" ? { kind: "eth" } : { kind: "erc20", address: tokenAddress.trim() as Address } };
+    // The form does not offer "flag-flips" (the live arbiter does not know it yet), so the rest is "funds leave".
+    return { template: "funds-leave", asset: assetKind === "eth" ? { kind: "eth" } : { kind: "erc20", address: tokenAddress.trim() as Address } };
   }, [template, getter, lhs, op, rhs, assetKind, tokenAddress, measure, minDrop]);
 
   const bountyNumber = Number(bounty);
@@ -199,9 +203,8 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
         target = { kind: "source", source, scenarioEth: scenarioEth.trim() || "0" };
       }
       setBusy("Unlocking your sealing key in the wallet");
-      const keys = await unlockKey(wallet);
-      // Format v2 (hybrid post-quantum) when the arbiter has an X-Wing key, else v1.
-      const plan = sealingPlan(arbiter, keys);
+      // Format v2 (X-Wing) to the arbiter; our own copy to the v3 key (signature + this browser's sealing secret).
+      const plan = await sealingPlan(arbiter, wallet);
       const id = newTaskId();
       const terms: TaskTerms = {
         v: 1,
@@ -224,6 +227,7 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
       await callApi("/api/tasks", { id, commitment: commitmentOfTerms(terms), bountyUsdg: bounty, maxAttempts, deadlineHours, summary: summary.trim(), terms: sealed, requesterKey: plan.ownKey });
       router.push(`/app/tasks/${id}?just=posted`);
     } catch (caught) {
+      if (caught instanceof SealingSecretNeeded) setSecretNeed(caught.need);
       setError(errorText(caught));
       setBusy(null);
     }
@@ -555,6 +559,7 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
               {busy ?? "Seal and publish"}
             </button>
             {error ? <p className="form-error" role="alert">{error}</p> : null}
+            {secretNeed && wallet ? <SealingSecretPanel wallet={wallet} need={secretNeed} onReady={() => { setSecretNeed(null); setError(null); }} /> : null}
             <p className="fine">Your browser encrypts everything before upload. The server stores only ciphertext.</p>
           </div>
         </div>
@@ -613,6 +618,7 @@ function conditionPreview(condition: Condition, targetKind: TargetKind): string 
     const value = m.kind === "eth" ? "target.balance(ETH)" : m.kind === "erc20" ? `target.balance(${m.token})` : m.signature === "extsload(bytes32)" ? `v4 position liquidity (slot ${String(m.args?.[0] ?? "").slice(0, 10)}…)` : `${m.address.slice(0, 8)}….${m.signature}`;
     return `broken if\n  ${value} drops by ${condition.minDrop ?? "1"} or more\n${where}`;
   }
+  if (condition.template === "flag-flips") return `broken if\n  target.${condition.getter || "…"} ends as ${condition.to}\n  and started as ${!condition.to}\n${where}`;
   const asset = condition.asset.kind === "eth" ? "ETH" : condition.asset.address || "token";
   return `broken if\n  attacker.balance(${asset}) > start.balance(${asset})\n${where}`;
 }

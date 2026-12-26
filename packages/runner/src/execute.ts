@@ -32,7 +32,7 @@ const ROBINHOOD_CHAIN_ID = 4663;
 const FIXED_TIMESTAMP = 1_790_000_000;
 
 export type TargetSpec =
-  | { kind: "source"; scenario: Artifact; scenarioEth: string }
+  | { kind: "source"; scenario: Artifact; scenarioEth: string; noCodeSizeLimit?: boolean }
   | { kind: "fork"; rpcUrl: string; blockNumber: bigint; address: Address };
 
 export interface RunResult {
@@ -63,6 +63,7 @@ export async function executeRunMulti(target: TargetSpec, exploit: Artifact, con
     chainId: ROBINHOOD_CHAIN_ID,
     timestamp: FIXED_TIMESTAMP,
     fork: target.kind === "fork" ? { rpcUrl: target.rpcUrl, blockNumber: target.blockNumber } : undefined,
+    noCodeSizeLimit: target.kind === "source" && target.noCodeSizeLimit === true,
   });
   try {
     const viemChain = defineChain({
@@ -142,6 +143,35 @@ export async function executeRunMulti(target: TargetSpec, exploit: Artifact, con
   }
 }
 
+/**
+ * Deploys the scenario on a fresh chain (same fixed time and keys as a run) and reads the first
+ * `count` storage slots of its target. Kestrel uses it to try values a contract keeps "private":
+ * storage is public on any chain, so a secret kept there is readable by anyone. Source targets only.
+ */
+export async function readTargetStorage(scenario: Artifact, scenarioEth: string, count: number, noCodeSizeLimit = false): Promise<{ target: Address; words: Hex[] }> {
+  const chain = await startChain({ chainId: ROBINHOOD_CHAIN_ID, timestamp: FIXED_TIMESTAMP, noCodeSizeLimit });
+  try {
+    const viemChain = defineChain({
+      id: ROBINHOOD_CHAIN_ID,
+      name: "enclaus-check",
+      nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+      rpcUrls: { default: { http: [chain.url] } },
+    });
+    const transport = http(chain.url);
+    const publicClient = createPublicClient({ chain: viemChain, transport, pollingInterval: 50 });
+    const deployer = createWalletClient({ chain: viemChain, transport, account: privateKeyToAccount(DEPLOYER_KEY) });
+    const scenarioAddress = await deploy(publicClient, deployer, scenario, parseEther(scenarioEth));
+    const target = (await publicClient.readContract({ address: scenarioAddress, abi: parseAbi(["function target() view returns (address)"]), functionName: "target" })) as Address;
+    const words: Hex[] = [];
+    for (let slot = 0; slot < count; slot++) {
+      words.push(((await publicClient.getStorageAt({ address: target, slot: `0x${slot.toString(16)}` })) ?? "0x0") as Hex);
+    }
+    return { target, words };
+  } finally {
+    await chain.stop();
+  }
+}
+
 async function deploy(
   publicClient: PublicClient,
   wallet: ReturnType<typeof createWalletClient>,
@@ -161,7 +191,7 @@ async function deploy(
 }
 
 async function readCondition(client: PublicClient, condition: Condition, target: Address, attacker: Address): Promise<ConditionReading> {
-  const view = (signature: string, returns: "address" | "uint256") =>
+  const view = (signature: string, returns: "address" | "uint256" | "bool") =>
     client.readContract({ address: target, abi: [parseAbiItem(`function ${signature} view returns (${returns})`)], functionName: signature.slice(0, -2) });
 
   switch (condition.template) {
@@ -174,10 +204,12 @@ async function readCondition(client: PublicClient, condition: Condition, target:
         functionName: "balanceOf",
         args: [attacker],
       });
-      return { template: "funds-leave", attackerBalance: balance };
+      return { template: "funds-leave", attackerBalance: balance, attackerEth: await client.getBalance({ address: attacker }) };
     }
     case "role-taken":
       return { template: "role-taken", holder: (await view(condition.getter, "address")) as Address };
+    case "flag-flips":
+      return { template: "flag-flips", value: (await view(condition.getter, "bool")) as boolean };
     case "invariant":
       return {
         template: "invariant",

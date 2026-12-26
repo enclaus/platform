@@ -58,6 +58,8 @@ export function describeCondition(condition: Condition): string {
       return `the Exploit contract's balance of ${condition.asset.address ?? (condition.asset.getter ? `the token returned by target.${condition.asset.getter}` : "the target's own token")} goes up`;
     case "role-taken":
       return `target.${condition.getter} returns the Exploit contract's address after run()`;
+    case "flag-flips":
+      return `target.${condition.getter} returns ${condition.to} after run() (it returns ${!condition.to} before)`;
     case "invariant":
       return `target.${condition.lhs} ${condition.op} target.${condition.rhs} no longer holds after run()`;
     case "target-loses": {

@@ -7,9 +7,9 @@ import "../../../styles/proof.css";
 import { Icon } from "@/components/Icon";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
-import { VerifyVerdict } from "@/components/VerifyVerdict";
+import { VerifyVerdict, VerifyVerdictPq } from "@/components/VerifyVerdict";
 import { database } from "@/lib/env";
-import { taskProof } from "@/lib/proof";
+import { type TaskProof, taskProof } from "@/lib/proof";
 import { EXPLORER, usdg } from "@/lib/task-view";
 
 export const dynamic = "force-dynamic";
@@ -73,12 +73,19 @@ function Step(props: { icon: string; title: string; time?: string; text: string;
   );
 }
 
+/** The ML-DSA-65 verdict signature (arbiter 0.6.0+): evidence that stays checkable if secp256k1 falls. */
+function PqRow({ pq }: { pq: TaskProof["pq"] }) {
+  if (!pq) return <span>None: checked before the arbiter signed verdicts with ML-DSA too</span>;
+  if (pq.valid === null) return <span>ML-DSA-65 signature present; the enclave&apos;s ML-DSA key is not verified yet</span>;
+  return <span>ML-DSA-65 · {pq.valid ? <span className="proof-good">valid for the attested key</span> : <span className="proof-bad">does not match the attested key</span>}</span>;
+}
+
 export default async function ProofPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const proof = await taskProof(database(), id);
   if (!proof) notFound();
   const { verdict, signer } = proof;
-  const fullJson = JSON.stringify({ ...verdict, signature: proof.signature }, null, 2);
+  const fullJson = JSON.stringify({ ...verdict, signature: proof.signature, ...(proof.pq ? { pqSignature: proof.pq.signature } : {}) }, null, 2);
 
   return (
     <div className="proof-page">
@@ -138,6 +145,7 @@ export default async function ProofPage({ params }: { params: Promise<{ id: stri
               ["Sealed exploit box", verdict.exploitHash],
               ["Commitment in verdict", <span key="c">{short(verdict.commitment)} · {proof.commitmentMatches ? <span className="proof-good">matches step 1</span> : <span className="proof-bad">does not match step 1</span>}</span>],
               ["Signed by", <span key="s">{signer.address} · {signer.label ?? "not a published arbiter signer"} · <a href="/app/arbiter">attestation</a></span>],
+              ["Post-quantum signature", <PqRow key="p" pq={proof.pq} />],
               ["Exploit code", <Sealed key="x">Sealed to the requester, not shown</Sealed>],
             ]}
           />
@@ -156,6 +164,12 @@ export default async function ProofPage({ params }: { params: Promise<{ id: stri
             <p><strong>Verify the signature in this browser.</strong> Recovers the signer of the verdict below (EIP-712, &ldquo;Enclaus Arbiter&rdquo; v1) and compares it with the published enclave key.</p>
             <VerifyVerdict verdict={verdict} signature={proof.signature} expected="0x1ae6224CFF15994Ed0df927C52e022Ee070Ac254" />
           </div>
+          {proof.pq?.publicKey ? (
+            <div className="proof-verify__row">
+              <p><strong>Verify the post-quantum signature.</strong> Checks the ML-DSA-65 signature of the same verdict against the key the enclave&apos;s quote binds. The payout itself still rests on the classical signature above.</p>
+              <VerifyVerdictPq verdict={verdict} signature={proof.pq.signature} publicKey={proof.pq.publicKey} />
+            </div>
+          ) : null}
           <div className="proof-verify__row">
             <p><strong>For agents.</strong> The same facts as JSON. The signed format is in <a href="https://github.com/enclaus/platform/blob/main/packages/core/src/verdict.ts">packages/core/src/verdict.ts</a>.</p>
             <a className="button button--outline button--small" href={`/api/tasks/${proof.taskId}/proof`}>JSON</a>

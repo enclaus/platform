@@ -22,7 +22,8 @@ export const POST = route(async (request: Request, { params }: { params: Promise
   if (isWallet(task.requester, worker)) throw new ApiError(403, "you cannot work on your own task");
   if (task.kind === "contest") throw new ApiError(409, "this is an open contest: no need to ask, submit an exploit directly");
   const rules = firstLookRules();
-  if (heldBackFrom(task, rules, await firstLookViewer(worker, rules), Math.floor(Date.now() / 1000))) {
+  const now = Math.floor(Date.now() / 1000);
+  if (heldBackFrom(task, rules, await firstLookViewer(worker, rules, [task], now), now)) {
     throw new ApiError(403, `this task is open to token holders first; every wallet can ask for it from ${utcClock(firstLookEnds(task, rules)!)}`);
   }
   await checkRequestLimits(db, worker);

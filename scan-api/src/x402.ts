@@ -89,13 +89,14 @@ export function requirements(price: PriceConfig, resource: string, description: 
   };
 }
 
-/** The 402 body (also sent base64-encoded in the PAYMENT-REQUIRED header). */
-export function paymentRequired(req: Requirements, error?: string) {
+/** The 402 body (also sent base64-encoded in the PAYMENT-REQUIRED header). `more` are further accepts[]
+ *  entries for the same resource (the cross-chain ones, near-intents.ts); `first` goes before `req`. */
+export function paymentRequired(req: Requirements, error?: string, more: object[] = [], first: object[] = []) {
   return {
     x402Version: 2,
     ...(error ? { error } : {}),
     resource: { url: req.resource, description: req.description, mimeType: req.mimeType },
-    accepts: [req],
+    accepts: [...first, req, ...more],
   };
 }
 

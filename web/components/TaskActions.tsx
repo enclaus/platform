@@ -1,17 +1,20 @@
 "use client";
 // What the person looking at a task can do, by role and state. Everything sealed is opened here, in
-// the browser, with the key derived from the person's wallet signature (lib/client/keys.ts).
+// the browser, with the keys derived from the person's wallet signature and, for v3, this browser's
+// sealing secret (lib/client/keys.ts).
 //   requester: approve a worker (lock the bounty on chain), decline, cancel, read own terms and verdicts
 //   worker:    request, read the terms once approved, submit an exploit, retry payment
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { Address, Hex } from "viem";
-import { type AnySealedBox, type TaskTerms, openAnyText, sealTo } from "@enclaus/core";
+import { type AnySealedBox, type TaskTerms, boxHashAny, findOwnBox, openAnyText, sealTo } from "@enclaus/core";
 import { refundTx } from "@enclaus/escrow";
 import { callApi, ApiCallError } from "@/lib/client/api";
-import { type ArbiterKeys, unlockKey } from "@/lib/client/keys";
+import { type ArbiterKeys, SealingSecretNeeded, ownSealingKey, unlockKey } from "@/lib/client/keys";
 import { errorText, sendOnRobinhood } from "@/lib/client/wallet";
 import { type PublicTask, shortAddress, termsText, usdg } from "@/lib/task-view";
+import { TopUp } from "./TopUp";
+import { SealingSecretPanel } from "./SealingSecretPanel";
 
 type Role = "requester" | "worker" | "viewer";
 
@@ -24,7 +27,7 @@ interface Detail {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** firstLook: set while the task is open to token holders only; `heldBack` = this viewer must wait until `until`. */
-export function TaskActions({ task, role, wallet, paymentPending, firstLook = null }: { task: PublicTask; role: Role; wallet: Address | null; paymentPending: boolean; firstLook?: { until: string; heldBack: boolean } | null }) {
+export function TaskActions({ task, role, wallet, paymentPending, firstLook = null, topup = false }: { task: PublicTask; role: Role; wallet: Address | null; paymentPending: boolean; firstLook?: { until: string; heldBack: boolean } | null; topup?: boolean }) {
   const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +35,7 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
   const [terms, setTerms] = useState<TaskTerms | null>(null);
   const [verdicts, setVerdicts] = useState<{ attempt: number; message: string }[] | null>(null);
   const [exploit, setExploit] = useState("");
+  const [secretNeed, setSecretNeed] = useState<SealingSecretNeeded["need"] | null>(null);
 
   /** Runs one action with a busy label; refreshes the server-rendered parts afterwards. */
   async function run(label: string, action: () => Promise<string | void>) {
@@ -43,21 +47,41 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
       if (message) setNotice(message);
       router.refresh();
     } catch (caught) {
+      if (caught instanceof SealingSecretNeeded) setSecretNeed(caught.need);
       setError(errorText(caught));
     } finally {
       setBusy(null);
     }
   }
 
-  /** Opens the terms box sealed to this person's key. */
+  /** Opens the terms box sealed to this person's key (v3, else an older v2 or v1 copy). */
   async function openTerms(): Promise<{ terms: TaskTerms; text: string }> {
     const keys = await unlockKey(wallet!);
     const detail = await callApi<Detail>(`/api/tasks/${task.id}`);
-    // Our copy is format v2 (named by key id) or v1 (named by the X25519 key), whichever it was sealed as.
-    const box = detail.boxes.terms?.find((b) => b.to === keys.v2.keyId) ?? detail.boxes.terms?.find((b) => b.to === keys.v1.publicKey);
-    if (!box) throw new Error("No copy of the terms is sealed to your key. Was the task posted from another wallet?");
+    const box = findOwnBox(detail.boxes.terms, keys);
+    if (!box) {
+      if (["paid", "refunded", "expired", "cancelled"].includes(detail.task.state)) throw new Error("No copy of the terms is sealed to your key any more: copies sealed to people are deleted 30 days after a task is paid or refunded (see the privacy page).");
+      if (!keys.v3) throw new SealingSecretNeeded("import");
+      throw new Error("No copy of the terms is sealed to your key. Was the task posted from another wallet?");
+    }
     const text = await openAnyText(box, keys, `task-terms:${task.id}`);
+    await resealOwnCopy(detail, box, text, keys.v3);
     return { terms: JSON.parse(text) as TaskTerms, text };
+  }
+
+  /**
+   * The requester's copy of a live task sealed to an older key (v1, or v2 from the signature alone) is
+   * replaced by one sealed to v3 (docs/plan-pq-v3.md, 1c). Best effort: on failure the old copy stays.
+   */
+  async function resealOwnCopy(detail: Detail, box: AnySealedBox, text: string, v3: Awaited<ReturnType<typeof unlockKey>>["v3"]) {
+    if (!v3 || box.to === v3.keyId || detail.role !== "requester" || ["paid", "refunded", "expired", "cancelled"].includes(detail.task.state)) return;
+    try {
+      const fresh = await sealTo(text, v3.publicKey, `task-terms:${task.id}`);
+      if ((await openAnyText(fresh, { v3 }, `task-terms:${task.id}`)) !== text) return;
+      await callApi(`/api/tasks/${task.id}/reseal`, { terms: fresh, replaces: await boxHashAny(box) });
+    } catch {
+      // The old copy still opens; the next visit tries again.
+    }
   }
 
   const showTerms = () => run("Opening the sealed terms", async () => setTerms((await openTerms()).terms));
@@ -68,6 +92,7 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
       const detail = await callApi<Detail>(`/api/tasks/${task.id}`);
       const opened = [];
       for (const v of detail.boxes.verdicts ?? []) {
+        if (!keys.v3 && !findOwnBox([v.box], keys)) throw new SealingSecretNeeded("import");
         const details = JSON.parse(await openAnyText(v.box, keys, `verdict:${task.id}:${v.attempt}`)) as { message: string };
         opened.push({ attempt: v.attempt ?? 0, message: details.message });
       }
@@ -76,9 +101,11 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
 
   const request = () =>
     run("Requesting", async () => {
+      // The requester seals the terms to workerKeyV2: our v3 key (signature + sealing secret), never the
+      // signature-only v2 key. The v1 key is still part of the API shape; v1 terms are refused since 2026-12-15.
+      const own = await ownSealingKey(wallet!);
       const keys = await unlockKey(wallet!);
-      // Both keys: the requester seals the terms to the v2 one; an older requester client uses v1.
-      await callApi(`/api/tasks/${task.id}/request`, { workerKey: keys.v1.publicKey, workerKeyV2: keys.v2.publicKey });
+      await callApi(`/api/tasks/${task.id}/request`, { workerKey: keys.v1.publicKey, workerKeyV2: own.publicKey });
     });
 
   const approveAndLock = () =>
@@ -166,6 +193,7 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
             <p className="hint">{shortAddress(task.worker)} asked to take this task. Approving locks {usdg(task.bountyUsdg)} in Bull&apos;s escrow for them and seals the terms to their key.</p>
             {button(`Approve and lock ${usdg(task.bountyUsdg)}`, approveAndLock)}
             {button("Decline", decline, "button--ink")}
+            {topup ? <TopUp wallet={wallet!} suggestedUsdg={Math.max(0.5, Number(task.bountyUsdg))} /> : null}
           </>
         ) : null}
         {["draft", "open", "requested"].includes(task.state) ? button("Cancel task", cancel, "button--outline") : null}
@@ -230,6 +258,7 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
         {notice ? <p className="hint" role="status">{notice}</p> : null}
         {error ? <p className="form-error" role="alert">{error}</p> : null}
       </div>
+      {secretNeed && wallet ? <SealingSecretPanel wallet={wallet} need={secretNeed} onReady={() => { setSecretNeed(null); setError(null); setNotice("Sealing secret ready. Press the button again."); }} /> : null}
       {terms ? (
         <div className="opened">
           <h3>Sealed terms (opened in this browser)</h3>

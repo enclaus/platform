@@ -5,7 +5,8 @@
   "description": "Shared logic: task lifecycle, conditions, sealing and hashing. Used by the arbiter, the worker agent and the web app.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./secret-file": "./src/secret-file.ts"
   },
   "dependencies": {
     "@noble/post-quantum": "0.7.1",

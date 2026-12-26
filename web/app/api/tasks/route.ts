@@ -86,8 +86,8 @@ export const POST = route(async (request: Request) => {
 
   const db = database();
   await createTask(db, { id: body.id, requester, bountyUsdg: String(body.bountyUsdg), maxAttempts: body.maxAttempts, commitment: body.commitment, publicSummary: summary, deadlineHours: body.deadlineHours, kind, publicTerms, holderMin });
-  await addBox(db, { id: arbiterBox.id, task_id: body.id, kind: "terms", attempt: null, recipient: arbiterBox.box.to, body: JSON.stringify(arbiterBox.box) });
-  await addBox(db, { id: requesterBox.id, task_id: body.id, kind: "terms", attempt: null, recipient: requesterBox.box.to, body: JSON.stringify(requesterBox.box) });
+  await addBox(db, { id: arbiterBox.id, task_id: body.id, kind: "terms", attempt: null, recipient: arbiterBox.box.to, body: JSON.stringify(arbiterBox.box), holder: "arbiter" });
+  await addBox(db, { id: requesterBox.id, task_id: body.id, kind: "terms", attempt: null, recipient: requesterBox.box.to, body: JSON.stringify(requesterBox.box), holder: "requester" });
   const task = await applyEvent(db, body.id, "publish");
   return NextResponse.json({ task: publicTask(task) }, { status: 201 });
 });

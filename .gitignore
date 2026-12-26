@@ -47,6 +47,10 @@ arbiter/phala/.enclave.env
 .npm-token
 # Test agent wallet for the live MCP run (never committed)
 .agent-wallet-key
+# Its v3 sealing secret (also the Worker secret STARTER_SEALING_SECRET; never committed)
+.agent-wallet-key.sealing
+# The example worker's sealing secret
+examples/worker/worker-sealing-secret.txt
 # MCP Registry domain key, Ed25519 seed hex (never committed)
 .mcp-registry-key
 # Reputation writer wallet key (Cloudflare secret REPUTATION_WRITER_KEY; never committed)

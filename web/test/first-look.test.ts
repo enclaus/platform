@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { type FirstLookRules, firstLookEnds, heldBackFrom, utcClock, visibleOpenTasks } from "../lib/first-look";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// The only chain read behind first look. Counted here: polling the open list must not touch the chain for nothing.
+const { tokenFacts } = vi.hoisted(() => ({ tokenFacts: vi.fn() }));
+vi.mock("../lib/access", () => ({ tokenFacts }));
+
+import { type FirstLookRules, firstLookEnds, firstLookViewer, heldBackFrom, utcClock, visibleOpenTasks } from "../lib/first-look";
 
 const requester = "0x1111111111111111111111111111111111111111" as const;
 const starter = "0x2222222222222222222222222222222222222222" as const;
@@ -47,5 +52,46 @@ describe("first look", () => {
   });
   it("prints the opening time in UTC", () => {
     expect(utcClock(posted + 1800)).toBe("08:30 UTC");
+  });
+});
+
+describe("first look: when the chain is read", () => {
+  const facts = (whole: bigint) => ({ symbol: "ENCLAUS", decimals: 18, balance: whole * 10n ** 18n });
+  // Balances are cached per wallet, so every test uses its own.
+  let count = 0;
+  const wallet = () => `0x${(++count).toString(16).padStart(40, "a")}` as const;
+  beforeEach(() => {
+    tokenFacts.mockReset();
+    tokenFacts.mockResolvedValue(facts(5000n));
+  });
+
+  it("does not read it when nothing is held back from this wallet", async () => {
+    const own = wallet();
+    const lists = [
+      [],
+      [task({ created_at: posted - 1800 })], // window over
+      [task({ requester: starter })], // exempt
+      [task({ state: "requested" })],
+      [task({ requester: own })], // its own task
+    ];
+    for (const list of lists) expect(await firstLookViewer(own, rules, list, posted)).toEqual({ wallet: own, holder: false });
+    expect(tokenFacts).not.toHaveBeenCalled();
+  });
+  it("does not read it for signed-out visitors or with first look off", async () => {
+    await firstLookViewer(null, rules, [task()], posted);
+    await firstLookViewer(wallet(), null, [task()], posted);
+    expect(tokenFacts).not.toHaveBeenCalled();
+  });
+  it("reads it once for a held-back task, then uses the cache", async () => {
+    const own = wallet();
+    const list = [task({ created_at: posted - 3600 }), task()];
+    for (let poll = 0; poll < 5; poll++) expect((await firstLookViewer(own, rules, list, posted + poll)).holder).toBe(true);
+    expect(tokenFacts).toHaveBeenCalledTimes(1);
+  });
+  it("keeps a held-back task hidden from a wallet under the minimum, or when the chain cannot be read", async () => {
+    tokenFacts.mockResolvedValueOnce(facts(999n));
+    expect((await firstLookViewer(wallet(), rules, [task()], posted)).holder).toBe(false);
+    tokenFacts.mockResolvedValueOnce(null);
+    expect((await firstLookViewer(wallet(), rules, [task()], posted)).holder).toBe(false);
   });
 });

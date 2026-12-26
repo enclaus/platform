@@ -147,6 +147,18 @@ export function reusableAttestation(last: Attestation | null, published: string[
 }
 
 /**
+ * The ML-DSA verdict key from the last attestation this app verified against the TDX quote, or null
+ * (arbiter before 0.6.0, or never verified). The key belongs to the enclave app, like the other keys,
+ * so it stays the same across builds; the proof page checks stored PQ signatures against it.
+ */
+export async function verifiedVerdictKeyPq(db: Db): Promise<string | null> {
+  const cached = await readState(db, "attestation");
+  if (!cached) return null;
+  const last = JSON.parse(cached.value) as Attestation;
+  return last.mode === "TDX" && last.verifiedAt && last.verdictPublicKeyPq ? last.verdictPublicKeyPq : null;
+}
+
+/**
  * The arbiter's keys to seal to, verified; fails closed. Live from the arbiter when it is up
  * (re-verified when the quote changes), otherwise the last verified copy if reusableAttestation()
  * accepts it. A SIMULATED arbiter is refused unless ARBITER_URL is a loopback address.

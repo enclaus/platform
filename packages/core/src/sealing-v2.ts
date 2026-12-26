@@ -121,17 +121,25 @@ export async function boxHashAny(box: AnySealedBox): Promise<string> {
   return box.v === 2 ? boxHashV2(box) : boxHash(box);
 }
 
-/** The keys a holder may have: v1 (X25519, CryptoKey) and/or v2 (X-Wing). */
+/**
+ * The keys a holder may have: v1 (X25519, CryptoKey), v2 (X-Wing from the wallet signature alone)
+ * and v3 (X-Wing from the signature plus a local secret, identity.ts). v2 and v3 are both X-Wing keys
+ * and open format v2 boxes; the box's `to` (key id) says which one it was sealed to.
+ */
 export interface SealingKeys {
   v1?: KeyPair | CryptoKey;
   v2?: XWingKeyPair;
+  v3?: XWingKeyPair | null;
 }
 
 /** Opens a box of either format with whichever key fits it. */
 export async function openAny(box: AnySealedBox, keys: SealingKeys, context: string): Promise<Uint8Array> {
   if (box.v === 2) {
-    if (!keys.v2) throw new SealError("This is a v2 (X-Wing) box and no v2 key was given");
-    return openV2(box, keys.v2, context);
+    const candidates = [keys.v3, keys.v2].filter((key): key is XWingKeyPair => Boolean(key));
+    if (candidates.length === 0) throw new SealError("This is a v2 (X-Wing) box and no X-Wing key was given");
+    // Try the key the box names first; fall back to the others so the error stays "cannot open".
+    const named = candidates.find((key) => key.keyId === box.to) ?? candidates[0];
+    return openV2(box, named, context);
   }
   if (!keys.v1) throw new SealError("This is a v1 (X25519) box and no v1 key was given");
   return openV1(box, keys.v1 instanceof CryptoKey ? keys.v1 : keys.v1.privateKey, context);
@@ -139,6 +147,20 @@ export async function openAny(box: AnySealedBox, keys: SealingKeys, context: str
 
 export async function openAnyText(box: AnySealedBox, keys: SealingKeys, context: string): Promise<string> {
   return new TextDecoder("utf-8", { fatal: true }).decode(await openAny(box, keys, context));
+}
+
+/**
+ * The box sealed to one of these keys, preferring the newest key: v3 (key id), then v2 (key id),
+ * then v1 (the X25519 public key itself). Used to find a person's own copy of the terms.
+ */
+export function findOwnBox<T extends { to: string }>(boxes: readonly T[] | undefined, keys: SealingKeys): T | undefined {
+  if (!boxes) return undefined;
+  const v1 = keys.v1 && !(keys.v1 instanceof CryptoKey) ? keys.v1.publicKey : undefined;
+  for (const id of [keys.v3?.keyId, keys.v2?.keyId, v1]) {
+    const box = id ? boxes.find((candidate) => candidate.to === id) : undefined;
+    if (box) return box;
+  }
+  return undefined;
 }
 
 /** Which format a hex public key is for: 32 bytes = v1 (X25519), 1216 bytes = v2 (X-Wing). */
