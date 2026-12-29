@@ -10,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Condition, type TaskTerms, generateKeyPair, generateXWingKeyPair, openAnyText, randomSalt, sealTo, verdictFromJson, verifyVerdict } from "../packages/core/src/index.ts";
+import { type Condition, type TaskTerms, generateKeyPair, generateXWingKeyPair, openAnyText, randomSalt, sealTo, verdictFromJson, verifyVerdict, verifyVerdictPq } from "../packages/core/src/index.ts";
 
 const base = process.argv[2] ?? "http://127.0.0.1:8080";
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../fixtures");
@@ -56,13 +56,16 @@ for (const name of CASES) {
     });
     const body = await response.json();
     const expected = variant === "Vulnerable" ? "condition-true" : "condition-false";
-    const signed = response.ok && (await verifyVerdict(verdictFromJson(body.verdict), body.signature, attestation.signer));
+    // Arbiter 0.6.0+: the ML-DSA-65 signature must verify against the key /attestation publishes.
+    const pqKey: string | undefined = attestation.verdictPublicKeyPq;
+    const pqOk = !pqKey || (response.ok && verifyVerdictPq(verdictFromJson(body.verdict), body.pqSignature, pqKey));
+    const signed = response.ok && pqOk && (await verifyVerdict(verdictFromJson(body.verdict), body.signature, attestation.signer));
     const details = response.ok ? JSON.parse(await openAnyText(body.details, requester, `verdict:${taskId}:1`)) : undefined;
     const ok = response.ok && body.verdict.outcome === expected && signed && body.verdict.mode === attestation.mode && details?.runs?.length === 2;
     if (!ok) failures++;
     console.log(
       `${ok ? "PASS" : "FAIL"}  ${name.padEnd(17)} ${variant.padEnd(10)} -> ${response.ok ? body.verdict.outcome : `HTTP ${response.status} ${body.error}`}` +
-        `  signature ${signed ? "valid" : "INVALID"}  ${((Date.now() - started) / 1000).toFixed(1)}s`,
+        `  signature ${signed ? "valid" : "INVALID"}${pqKey ? (pqOk ? " +pq" : " PQ-INVALID") : ""}  ${((Date.now() - started) / 1000).toFixed(1)}s`,
     );
   }
 }

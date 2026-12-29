@@ -104,6 +104,19 @@ describe("scan service", () => {
     expect(known.resources[0].accepts[0]).toMatchObject({ scheme: "exact", network: "eip155:4663", amount: "100000", payTo, asset: USDG, extra: { name: "Global Dollar", version: "1" } });
   });
 
+  it("serves /.well-known/x402.json in the seller-manifest shape, with the same offer", async () => {
+    const response = await fetch(`${url}/.well-known/x402.json`);
+    expect(response.status).toBe(200);
+    const manifest = await response.json();
+    // What MiraiFi's directory reads (fromManifest in miraifi/mirai server/x402/sellers.mjs): a top-level
+    // Robinhood Chain network and payTo, and each resource's URL, method and a non-zero price.
+    expect(manifest).toMatchObject({ x402Version: 2, network: "eip155:4663", payTo });
+    expect(manifest.resources).toHaveLength(1);
+    expect(manifest.resources[0]).toMatchObject({ resource: "https://kestrel.example/v1/scan", url: "https://kestrel.example/v1/scan", method: "POST", price: "$0.1" });
+    const plain = await (await fetch(`${url}/.well-known/x402`)).json();
+    expect(manifest.resources[0].accepts).toEqual(plain.resources[0].accepts);
+  });
+
   it("refuses only what cannot be scanned at all, before asking for money", async () => {
     expect((await post({ source: "just some text" })).status).toBe(400);
     expect((await post({ code: "" })).status).toBe(400);

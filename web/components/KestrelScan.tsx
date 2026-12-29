@@ -6,6 +6,7 @@
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { type Address, createWalletClient, custom } from "viem";
+import { solidityCodeLength } from "@enclaus/core";
 import { Icon } from "./Icon";
 import { encodeHolderPass, endOfUtcDay, holderPassMessage } from "@/lib/holder-pass";
 import {
@@ -14,6 +15,7 @@ import {
   NOT_AN_AUDIT,
   type Offer,
   SCAN_API_URL,
+  SCAN_MAX_RAW_CHARS,
   SCAN_MAX_SOURCE_CHARS,
   SCAN_STEP_LABEL,
   type ScanResult,
@@ -65,7 +67,7 @@ export function KestrelScan({ source, onPostAsTask }: { source: string; onPostAs
 
   async function start() {
     if (!source.trim()) return setStage({ name: "error", text: "Paste a contract first." });
-    if (source.length > SCAN_MAX_SOURCE_CHARS) return setStage({ name: "error", text: `A scan takes at most ${SCAN_MAX_SOURCE_CHARS.toLocaleString("en-US")} characters of source.` });
+    if (source.length > SCAN_MAX_RAW_CHARS || solidityCodeLength(source) > SCAN_MAX_SOURCE_CHARS) return setStage({ name: "error", text: `A scan takes at most ${SCAN_MAX_SOURCE_CHARS.toLocaleString("en-US")} characters of code (comments do not count), and ${SCAN_MAX_RAW_CHARS.toLocaleString("en-US")} characters as sent.` });
     const controller = new AbortController();
     abortRef.current = controller;
     try {

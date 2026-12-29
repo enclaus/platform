@@ -26,6 +26,7 @@ A bad request or a busy queue is refused before any payment is asked for. Paymen
 ```json
 {
   "source": "<Solidity code, one file>",
+  "target": "MyVault",
   "scenarioEth": "10",
   "condition": { "template": "funds-leave", "asset": { "kind": "eth" } }
 }
@@ -33,6 +34,7 @@ A bad request or a busy queue is refused before any payment is asked for. Paymen
 
 - `source`: the code to scan. `code`, `contract` and `solidity` are accepted as the same field.
 - **No `Scenario` contract needed.** If the code has none, the API writes one: it deploys the most likely target with simple constructor values, wires in the contracts it depends on, mints tokens where it can and funds it with ETH. If you do write a `Scenario` (see [Writing a task](/docs/tasks)), it is used as is.
+- `target`: optional, the name of the contract to check when the file holds several (a flattened file, for example). Without it, Kestrel picks the most likely one. A name that is not in the file, or names an interface, library or abstract contract, is refused with a 400 that lists the contracts it can deploy, before any payment. `targetContract` and `contractName` are accepted as the same field.
 - `scenarioEth`: optional, default `"10"`.
 - `condition`: optional. Give one of the three templates to say what "broken" means. With none, or one that is malformed, the API checks the likely ones for this contract together in the same run: ETH leaving, the contract's own token, a token it names, and roles such as `owner()`.
 
@@ -90,6 +92,7 @@ The server checks the signature (smart-contract wallets through ERC-1271 too), t
   "condition": { "template": "funds-leave", "asset": { "kind": "erc20" } },
   "conditionsChecked": [{ "template": "funds-leave", "asset": { "kind": "eth" } }, { "template": "funds-leave", "asset": { "kind": "erc20" } }],
   "scenarioEth": "10",
+  "contractName": "Points",
   "notes": ["No Scenario contract was given: one was written that deploys Points."],
   "profile": "address=self amount=ether value=ether repeat=1",
   "tried": 1,
@@ -102,6 +105,7 @@ The server checks the signature (smart-contract wallets through ERC-1271 too), t
 
 - `summary`: the result in plain words, ready to pass on to a person as it is. A scan that finds nothing never says the contract is safe.
 - `condition`: what broke, when something did. `conditionsChecked`: every condition that was tried.
+- `contractName`: the contract that was deployed and checked, the one you named or the one Kestrel picked. `null` when your own `Scenario` chose it.
 - `notes`: what the API added to your request, in plain words.
 - The `PAYMENT-RESPONSE` header carries the same `payment` object. `found: false` comes with a `reason`, for example "no candidate made the condition true". A paid scan always answers: if the contract cannot be set up on a fresh chain, even with the API's own setup, you get `found: false` and the reason.
 
@@ -109,7 +113,7 @@ The server checks the signature (smart-contract wallets through ERC-1271 too), t
 
 | | |
 |---|---|
-| Source | 100,000 characters |
+| Source | 100,000 characters of code (comments do not count), and 400,000 characters as sent |
 | Candidates | 40 per scan |
 | Time | 90 seconds per scan |
 | Queue | One scan at a time, two waiting; a full queue answers 503 before any payment |
@@ -118,6 +122,7 @@ The server checks the signature (smart-contract wallets through ERC-1271 too), t
 
 - `GET /v1`: name, price, limits, the relayer address.
 - `GET /.well-known/x402`: the paid endpoint and its payment requirements, machine readable.
+- `GET /.well-known/x402.json`: the same offer in the seller-manifest shape some x402 directories read (top-level `network` and `payTo`, and each resource's method and price).
 - `GET /v1/free/<wallet>`: whether free scans are on, and how many that wallet has left today.
 - `GET /v1/usage?days=N`: daily counts of scans by address, partner scans, paid scans and exploits found, for the last N days (default 30, at most 90). Numbers only: no address, IP, wallet, code or exploit is recorded. The [Metrics page](/metrics) reads it.
 

@@ -199,7 +199,8 @@ async function fixedSearch(input: SearchInput): Promise<SearchResult> {
       ? { kind: "fork" as const, rpcUrl: input.forkTarget.rpcUrl, blockNumber: input.forkTarget.blockNumber, address: input.forkTarget.address }
       : { kind: "source" as const, source: input.source ?? "", scenarioEth: input.scenarioEth ?? "0" };
     let open = input.conditions?.length ? input.conditions : [input.condition];
-    let verdict: Verdict & { condition?: Condition };
+    // checkTaskAny answers without runs or hashes, and nothing below reads them.
+    let verdict: Pick<Verdict, "outcome" | "message" | "durationMs"> & { condition?: Condition | null };
     try {
       verdict = input.conditions?.length
         ? await checkTaskAny({ target, conditions: open, exploitSource, viaIrRetry: true, reuseTargetBuild: true })

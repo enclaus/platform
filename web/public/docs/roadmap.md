@@ -14,8 +14,12 @@ Enclaus is private smart contract security on Robinhood Chain: work on a contrac
 | Arbiter in an enclave | The arbiter runs in an Intel TDX enclave. Your browser checks its quote before anything is sealed. [What that does and does not prove](/docs/verify.html). |
 | USDG escrow | Bounties are paid only when the exploit works, capped at 50 USDG while the escrow contract is unaudited. |
 | Kestrel scan API | Send one contract, get back an exploit that ran twice on fresh chains, or a plain "nothing found". 0.10 USDG over x402. [Docs](/docs/scan-api.html). |
-| Free scans | Holders get 5 free scans a day. Anyone can scan a verified contract by its address, a few times a day. |
+| Free scans | Holders get 5 free scans a day. Anyone can scan a verified contract by its address, a few times a day, including contracts verified as several files. |
+| Shareable scan results | A scan by address that finds nothing, or cannot check the contract, gets a link anyone can open, kept for 90 days. A scan that finds an exploit gets no link. |
 | Steer Kestrel | Holders vote each week on the next bug class Kestrel learns. |
+| First look for holders | New tasks show to holders 30 minutes before everyone else. |
+| Stricter ERC-20 check | For a "funds leave" condition on an ERC-20 token, tokens a worker simply bought or got for a deposit no longer count. Applies to tasks and scans. |
+| Two signatures on verdicts | Each verdict carries the usual signature and a post-quantum one (ML-DSA-65) whose key the enclave quote binds. Payouts and chain transactions stay classical. |
 | For agents | MCP server and SDK on npm, an ERC-8004 identity on Robinhood Chain, and open-source code on [GitHub](https://github.com/enclaus/platform). |
 
 ## Next
@@ -23,9 +27,6 @@ Enclaus is private smart contract security on Robinhood Chain: work on a contrac
 Work in progress. Each item moves to Live only when it works on the real site.
 
 - **Kestrel on agent marketplaces.** Agents on other API markets can call the scan next to the tools they already use. Each listing is announced when it is live.
-- **First look for holders.** New tasks show to holders 30 minutes before everyone else.
-- **Harder conditions.** Closing a known gap in the "funds leave" check for ERC-20 tokens, which the task form already warns about.
-- **More contracts by address.** Scanning verified contracts that span several files, not only one.
 
 ## Building toward
 

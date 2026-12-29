@@ -170,8 +170,16 @@ export interface SignedVerdict {
 }
 
 /**
- * Both checks against the locally verified arbiter. `postQuantum` is null when the arbiter has no
- * ML-DSA key (before 0.6.0); once it has one, a missing or wrong PQ signature is false.
+ * When arbiter 0.6.0 (the first with an ML-DSA verdict key) was live: 2026-12-26 08:30 UTC, in the
+ * verdict's issuedAt seconds. A verdict issued before it never had a PQ signature.
+ */
+export const PQ_VERDICTS_SINCE = 1_798_273_800n;
+
+/**
+ * Both checks against the locally verified arbiter. `postQuantum` is null when no PQ signature can exist:
+ * the arbiter has no ML-DSA key, or the verdict was issued before PQ_VERDICTS_SINCE and carries none.
+ * Otherwise a missing or wrong PQ signature is false. issuedAt is covered by the classical signature, so a
+ * newer verdict cannot be passed off as an old one to hide a stripped PQ signature.
  */
 export interface VerdictCheck {
   classical: boolean;
@@ -441,7 +449,10 @@ export class EnclausClient {
     const arbiter = await this.verifyArbiter();
     const verdict = verdictFromJson(signed.verdict);
     const classical = await verifyVerdictClassical(verdict, signed.signature, arbiter.signer).catch(() => false);
-    const postQuantum = arbiter.verdictPublicKeyPq ? typeof signed.pqSignature === "string" && verifyVerdictPq(verdict, signed.pqSignature, arbiter.verdictPublicKeyPq) : null;
+    const hasPq = typeof signed.pqSignature === "string" && signed.pqSignature.length > 0;
+    const postQuantum = !arbiter.verdictPublicKeyPq || (!hasPq && verdict.issuedAt < PQ_VERDICTS_SINCE)
+      ? null
+      : hasPq && verifyVerdictPq(verdict, signed.pqSignature as string, arbiter.verdictPublicKeyPq);
     return { classical, postQuantum, ok: classical && postQuantum !== false };
   }
 
@@ -727,7 +738,7 @@ export class EnclausClient {
    * has no free scans left today, it returns { free: false, reason, offer } (the scan API's payment offer)
    * instead of a result. Docs: https://enclaus.dev/docs/scan-api
    */
-  async freeScan(input: { source: string; scenarioEth?: string; condition?: unknown }): Promise<
+  async freeScan(input: ScanInput): Promise<
     | { free: true; result: Record<string, unknown>; leftToday: number; perDay: number }
     | { free: false; reason: string; offer: unknown }
   > {

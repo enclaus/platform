@@ -29,7 +29,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, type Measure, PILOT_MAX_BOUNTY_USDG, type PaidScanOutcome, type ScanQuote, v4PositionLiquiditySlot } from "@enclaus/sdk";
 
-const VERSION = "0.12.0";
+const VERSION = "0.13.1";
 
 /** The caveats every scan-by-address verdict must carry. */
 const SCAN_LIMITS = [
@@ -103,6 +103,13 @@ const tool = <T>(run: (args: T) => Promise<unknown>) => async (args: T): Promise
   }
 };
 
+// The scan API counts characters of code (comments do not count) up to 100,000 and refuses more than 400,000 as sent;
+// the tool checks only the raw cap and leaves the code count to the server, which says the number when it refuses.
+const SCAN_SOURCE_MAX = 400_000;
+const SCAN_SOURCE_TEXT = "The Solidity code to scan (one file, up to 100,000 characters of code; comments do not count). A Scenario contract is optional.";
+const targetSchema = z.string().regex(/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/).optional()
+  .describe("The contract to check when the file holds several, e.g. a flattened file (optional). Without it Kestrel picks one and the result's contractName says which. An unknown name is refused before any payment, with the names it can deploy.");
+
 const conditionSchema = z.union([
   z.object({ template: z.literal("funds-leave"), asset: z.union([z.object({ kind: z.literal("eth") }), z.object({ kind: z.literal("erc20"), address: z.string().optional(), getter: z.string().optional() })]) }),
   z.object({ template: z.literal("role-taken"), getter: z.string().describe('A view returning an address, e.g. "owner()"') }),
@@ -168,7 +175,7 @@ server.registerTool(
   {
     title: "Verify a signed verdict",
     description:
-      "Checks one recorded attempt's verdict on this machine: the EIP-712 signature by the arbiter's signer and, from arbiter 0.6.0, the ML-DSA-65 (post-quantum) signature by the key the enclave quote binds. postQuantum is null for verdicts from an older arbiter. Payouts still rest on the classical signature and chain transactions; the PQ signature is long-term evidence.",
+      "Checks one recorded attempt's verdict on this machine: the EIP-712 signature by the arbiter's signer and, from arbiter 0.6.0, the ML-DSA-65 (post-quantum) signature by the key the enclave quote binds. postQuantum is null for verdicts issued before arbiter 0.6.0 (26 Dec 2026), which have no PQ signature; ok then rests on the classical signature. Payouts still rest on the classical signature and chain transactions; the PQ signature is long-term evidence.",
     inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/), attempt: z.number().int().min(1) },
     annotations: { readOnlyHint: true },
   },
@@ -182,11 +189,12 @@ server.registerTool(
     description:
       "Scans one Solidity contract with Kestrel for free, using this wallet's holder pass (one signature, no transaction). Holders of the Enclaus token get a few free scans a day, reset at 00:00 UTC. Never pays: if the wallet is not a holder or has none left, it says why and returns the paid offer (0.10 USDG over x402, see enclaus.dev/docs/scan-api). Scans run on Enclaus's server, not in an enclave.",
     inputSchema: {
-      source: z.string().min(1).max(100_000).describe("The Solidity code to scan (one file). A Scenario contract is optional."),
+      source: z.string().min(1).max(SCAN_SOURCE_MAX).describe(SCAN_SOURCE_TEXT),
       scenarioEth: z.string().optional().describe("ETH to send the Scenario on deploy, e.g. \"10\" (optional)"),
+      target: targetSchema,
     },
   },
-  tool(async ({ source, scenarioEth }) => client.freeScan({ source, scenarioEth })),
+  tool(async ({ source, scenarioEth, target }: { source: string; scenarioEth?: string; target?: string }) => client.freeScan({ source, scenarioEth, ...(target ? { target } : {}) })),
 );
 
 server.registerTool(
@@ -196,13 +204,14 @@ server.registerTool(
     description:
       "Scans one Solidity contract with Kestrel for 0.10 USDG. Two calls. Without confirmId: returns what it costs and a confirmId; nothing is signed or sent. pay \"usdg\" signs a 0.10 USDG authorization on Robinhood Chain (no gas). pay \"base\" or \"arbitrum\" pays in USDC there: NEAR Intents delivers the USDG, their fee is in the price (about 0.18 USDC for a 0.10 scan), the wallet needs a little ETH on that chain for gas, and the quote is valid for about 4 minutes. With confirmId: pays and returns the scan. Charged per scan, found or not. Refused above ENCLAUS_MAX_SCAN_PAYMENT. Not an audit; scans run on Enclaus's server, not in an enclave.",
     inputSchema: {
-      source: z.string().min(1).max(100_000).optional().describe("The Solidity code to scan (first call)"),
+      source: z.string().min(1).max(SCAN_SOURCE_MAX).optional().describe(`${SCAN_SOURCE_TEXT} (first call)`),
       scenarioEth: z.string().optional().describe("ETH to send the Scenario on deploy (first call, optional)"),
+      target: targetSchema,
       pay: z.enum(["usdg", "base", "arbitrum"]).optional().describe("How to pay (first call, default usdg)"),
       confirmId: z.string().optional().describe("From the first call: pays and scans"),
     },
   },
-  tool(async ({ source, scenarioEth, pay, confirmId }: { source?: string; scenarioEth?: string; pay?: "usdg" | "base" | "arbitrum"; confirmId?: string }) => {
+  tool(async ({ source, scenarioEth, target, pay, confirmId }: { source?: string; scenarioEth?: string; target?: string; pay?: "usdg" | "base" | "arbitrum"; confirmId?: string }) => {
     if (confirmId) {
       const entry = pending.get(confirmId);
       if (!entry || entry.kind !== "scan" || entry.expires < Date.now()) throw new Error("unknown or expired confirmId; call enclaus_paid_scan without confirmId for a new price");
@@ -210,7 +219,7 @@ server.registerTool(
       return scanReply(await client.payScan(entry.quote, { maxAmount: maxScanPayment, waitMs: 120_000 }));
     }
     if (!source) throw new Error("source is required");
-    const quote = await client.quotePaidScan({ source, scenarioEth }, pay ?? "usdg");
+    const quote = await client.quotePaidScan({ source, scenarioEth, ...(target ? { target } : {}) }, pay ?? "usdg");
     const amount = formatUnits(BigInt(quote.amount), 6);
     if (BigInt(quote.amount) > maxScanPayment) throw new Error(`this scan costs ${amount} ${quote.label}, above ENCLAUS_MAX_SCAN_PAYMENT (${formatUnits(maxScanPayment, 6)})`);
     const id = newConfirmId();

@@ -369,9 +369,10 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
                 ) : null}
                 {assetKind === "erc20" ? (
                   <p className="hint field--wide" role="note">
-                    <strong>Check this first.</strong> The arbiter only sees that the attacker ends with more of this token, not how.
-                    If your Scenario lets anyone buy it, deposit for it or claim it for free, a worker can be paid without finding
-                    a bug. In that case use ETH or an invariant.
+                    <strong>Check this first.</strong> The arbiter counts more of this token only if the attacker spent no ETH on
+                    balance, so buying it or depositing ETH for it does not count. If your Scenario lets anyone claim it for free
+                    (a faucet or an open mint you meant to have), a worker can be paid without finding a bug. In that case use ETH
+                    or an invariant.
                   </p>
                 ) : null}
               </>

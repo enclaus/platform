@@ -29,6 +29,8 @@ export interface ScanInput {
   source: string;
   scenarioEth?: string;
   condition?: unknown;
+  /** The contract to check when the source holds several (a flattened file). Without it Kestrel picks one; the result's contractName says which. An unknown name is refused before any payment, with the names it can deploy. */
+  target?: string;
 }
 
 /** What paying will cost, before anything is signed or sent. Keep it (and any resume value) until the scan is back. */

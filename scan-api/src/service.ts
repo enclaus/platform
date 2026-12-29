@@ -2,6 +2,8 @@
 //
 //   GET  /v1                 what this is, the price, the limits (free)
 //   GET  /.well-known/x402   machine-readable description of the paid endpoint (free)
+//   GET  /.well-known/x402.json  the same, plus the top-level fields seller manifests carry (network,
+//                            payTo, per-resource method and price) so directories that read manifests list it
 //   GET  /v1/free/<wallet>   free scans that wallet has left today (free)
 //   GET  /v1/usage[?days=N]  daily counts of scans by address, partner and paid scans (numbers only, free)
 //   GET  /v1/scan-result/<id>        a shared result (none found or could not check) by its shareId
@@ -25,8 +27,8 @@
 
 import { createHash } from "node:crypto";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
-import { type Address, isAddress } from "viem";
-import { type Condition, validateCondition } from "@enclaus/core";
+import { type Address, formatUnits, isAddress } from "viem";
+import { type Condition, solidityCodeLength, validateCondition } from "@enclaus/core";
 import type { SearchInput, SearchResult } from "@enclaus/kestrel";
 import { type AddressSource, AddressLookupError, lookupAddressSource } from "./address-lookup.ts";
 import { flattenSources, removeWorkdir } from "@enclaus/runner";
@@ -40,7 +42,12 @@ import { withNextStep } from "./could-not-check.ts";
 import { RESULT_ID, type ScanResults, sharedResultOf } from "./scan-results.ts";
 
 export const VERSION = "0.1.0";
-const MAX_BODY_BYTES = 200_000;
+/** Code limit: characters of Solidity with comments left out (license headers and NatSpec do not count). */
+export const MAX_CODE_CHARS = 100_000;
+/** Raw limit on the source as sent, comments included, so a request cannot be padded without end. */
+export const MAX_SOURCE_CHARS = 400_000;
+/** Raw limit on any request body (JSON escaping makes it larger than the source). */
+const MAX_BODY_BYTES = 600_000;
 /** Scans held at once (running + queued). Agents and evaluations send several requests together. */
 const DEFAULT_MAX_WAITING = 10;
 /** How long a compile verdict for an unpaid request is remembered (only its hash, never the source). */
@@ -108,7 +115,7 @@ export interface ServiceOptions {
     /** Per-partner override of deadlineMs, keyed by partner name. */
     partnerDeadlineMs?: Map<string, number>;
     /** Test seam: default lookupAddressSource (Sourcify over HTTPS). */
-    lookup?: (address: string) => Promise<{ source: string; name: string; compiler: string }>;
+    lookup?: (address: string) => Promise<LookedUp>;
   };
   /** Test seam: turns the request into what Kestrel scans (default: prepareScan, which compiles). */
   prepare?: (request: ScanRequest) => Promise<Prepared>;
@@ -143,9 +150,15 @@ export interface ScanRequest {
   scenarioEth?: string;
   /** The caller's idea of "broken"; null when missing or malformed (then the likely ones are used). */
   condition: Condition | null;
-  /** Scan by address: the verified contract's name, the only contract the scan may deploy. */
+  /** The only contract the scan may deploy: the verified contract's name (scan by address), or the caller's `target` (paid scan). */
   targetName?: string;
 }
+
+/** A verified source as the lookup returns it; a test stand-in may leave out the address. */
+type LookedUp = Omit<AddressSource, "address"> & { address?: string };
+
+/** A Solidity identifier, as a caller may name the target contract. */
+const CONTRACT_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/;
 
 class HttpError extends Error {
   status: number;
@@ -164,7 +177,9 @@ export function parseScanRequest(body: unknown): ScanRequest {
   // Agents name the field differently; accept the obvious aliases.
   const raw = [input.source, input.code, input.contract, input.solidity].find((value) => typeof value === "string" && value.trim().length > 0);
   if (typeof raw !== "string") throw new HttpError(400, "source is required: the Solidity code to scan (one file)");
-  if (raw.length > 100_000) throw new HttpError(413, "source is limited to 100,000 characters");
+  if (raw.length > MAX_SOURCE_CHARS) throw new HttpError(413, `source is limited to ${MAX_SOURCE_CHARS.toLocaleString("en-US")} characters as sent, comments included`);
+  const code = solidityCodeLength(raw);
+  if (code > MAX_CODE_CHARS) throw new HttpError(413, `source is limited to ${MAX_CODE_CHARS.toLocaleString("en-US")} characters of code (comments do not count); this one has ${code.toLocaleString("en-US")}`);
   if (!/\bcontract\s+[A-Za-z_]/.test(raw)) throw new HttpError(400, "source must contain at least one Solidity contract");
   const eth = input.scenarioEth === undefined || input.scenarioEth === null ? undefined : String(input.scenarioEth);
   const scenarioEth = eth !== undefined && /^\d{1,4}(\.\d{1,18})?$/.test(eth) && Number(eth) <= 1000 ? eth : undefined;
@@ -178,7 +193,10 @@ export function parseScanRequest(body: unknown): ScanRequest {
   } catch {
     condition = null; // a malformed condition is replaced by the likely ones, not refused
   }
-  return { source: raw, scenarioEth, condition };
+  // The contract to check, when the source holds several (a flattened file): `target`, or the aliases agents use.
+  const named = [input.target, input.targetContract, input.contractName].find((value) => value !== undefined && value !== null && value !== "");
+  if (named !== undefined && (typeof named !== "string" || !CONTRACT_NAME.test(named.trim()))) throw new HttpError(400, "target must be the name of one contract in the source, e.g. \"MyVault\"");
+  return { source: raw, scenarioEth, condition, ...(typeof named === "string" ? { targetName: named.trim() } : {}) };
 }
 
 /** A condition in plain words, for the summary. */
@@ -189,6 +207,12 @@ export function conditionInWords(condition: Condition): string {
   }
   if (condition.template === "role-taken") return `an attacker becomes ${condition.getter.replace("()", "")}`;
   if (condition.template === "flag-flips") return `an attacker turns ${condition.getter.replace("()", "")} ${condition.to}`;
+  // Before this branch, a target-loses condition was described as "the rule undefined undefined undefined breaks".
+  if (condition.template === "target-loses") {
+    if (condition.measure.kind === "eth") return "the contract loses ETH it held";
+    if (condition.measure.kind === "erc20") return "the contract loses tokens it held";
+    return `${condition.measure.signature.replace("()", "")} goes down`;
+  }
   return `the rule ${condition.lhs} ${condition.op} ${condition.rhs} breaks`;
 }
 
@@ -258,7 +282,7 @@ export function createScanService(options: ServiceOptions): Server {
     crossChain: options.near
       ? { from: options.near.origins.map((o) => ({ network: o.network, asset: o.asset, label: o.label })), how: "x402 exact scheme, near-intents delivery (transaction-proof, instrument mode): send a quote payload, deposit the quoted amount to the quoted payTo on your chain, retry with the transaction id. NEAR Intents delivers the price as USDG on Robinhood Chain; their swap and delivery fee is in the quoted amount, and anything unused goes back to your refundTo." }
       : null,
-    limits: { sourceCharacters: 100_000, candidates: maxCandidates, timeBudgetSeconds: timeBudgetMs / 1000, concurrent, waiting: maxWaiting },
+    limits: { sourceCharacters: MAX_CODE_CHARS, sourceCharactersNote: "characters of code; comments do not count", sourceCharactersRaw: MAX_SOURCE_CHARS, candidates: maxCandidates, timeBudgetSeconds: timeBudgetMs / 1000, concurrent, waiting: maxWaiting },
     privacy: "The source is used in memory for the scan and never stored or logged. Scans run on our server, not in an enclave.",
     holderDiscount: options.discount
       ? { amount: options.discount.price.toString(), minTokens: options.discount.minTokens, token: options.discount.tokenSymbol, how: "Send header X-Payer: <your paying wallet> (or ?payer=) to get the holder price offer." }
@@ -348,7 +372,7 @@ export function createScanService(options: ServiceOptions): Server {
   // Only the hash, the outcome and the time are kept: never the source.
   const verdicts = new Map<string, { error: string | null; reason?: string; at: number }>();
   const requestKey = (request: ScanRequest) =>
-    createHash("sha256").update(JSON.stringify([request.source, request.scenarioEth ?? null, request.condition ?? null])).digest("hex");
+    createHash("sha256").update(JSON.stringify([request.source, request.scenarioEth ?? null, request.condition ?? null, request.targetName ?? null])).digest("hex");
   function remember(key: string, error: string | null, reason?: string) {
     verdicts.delete(key);
     verdicts.set(key, { error, reason, at: Date.now() });
@@ -418,7 +442,7 @@ export function createScanService(options: ServiceOptions): Server {
       summary: `No result: the contract could not be set up on a fresh chain (its deployment reverted), so nothing was scanned. Send the contract without a Scenario, or a Scenario whose constructor deploys it without reverting.`,
       exploitSource: null, profile: null, tried: 0, durationMs: 0,
       reason: `the contract could not be set up on a fresh chain (its deployment reverted: ${lastError}). Send the contract without a Scenario, or a Scenario whose constructor deploys it without reverting.`,
-      condition: null, conditionsChecked: prepared.conditions, scenarioEth: prepared.scenarioEth, notes: prepared.notes, functionsSeen: [], functionsUsed: [] as string[],
+      condition: null, conditionsChecked: prepared.conditions, scenarioEth: prepared.scenarioEth, notes: prepared.notes, functionsSeen: [], functionsUsed: [] as string[], contractName: prepared.target ?? null,
     };
   }
 
@@ -450,6 +474,8 @@ export function createScanService(options: ServiceOptions): Server {
       scenarioEth: prepared.scenarioEth,
       notes: prepared.notes,
       functionsSeen: result.surface.map((fn) => `${fn.contract}.${fn.signature}`),
+      // The contract this run deployed and checked (named by the caller or picked by Kestrel); null when the caller's Scenario chose it.
+      contractName: prepared.target ?? null,
     };
   }
 
@@ -491,6 +517,19 @@ export function createScanService(options: ServiceOptions): Server {
       }
       if (req.method === "GET" && path === "/.well-known/x402") {
         return send(res, 200, { x402Version: 2, resources: [{ method: "POST", url: scanUrl, description, accepts: [req402, ...(await nearEntries())] }] });
+      }
+      // The manifest shape (as Spraay and Agent402 serve it, and MiraiFi's seller directory reads it, checked
+      // in their public code 2026-12-29): a top-level network and payTo name where the seller is paid; each
+      // resource has its URL, method and a non-zero price. Kept a superset of the body above, so readers of
+      // either shape find the same offer.
+      if (req.method === "GET" && path === "/.well-known/x402.json") {
+        return send(res, 200, {
+          x402Version: 2,
+          name: "Kestrel exploit scan (Enclaus)",
+          network: "eip155:4663",
+          payTo: options.price.payTo,
+          resources: [{ resource: scanUrl, url: scanUrl, method: "POST", name: "Kestrel exploit scan", price: `$${formatUnits(options.price.amount, 6)}`, description, accepts: [req402, ...(await nearEntries())] }],
+        });
       }
       // Free scans left today for one wallet (public: the count is not a secret, and there is no pass to check).
       const freeMatch = req.method === "GET" ? /^\/v1\/free\/(0x[0-9a-fA-F]{40})$/.exec(path) : null;
@@ -566,7 +605,7 @@ export function createScanService(options: ServiceOptions): Server {
         };
         waiting++;
         const work = (async (): Promise<AddressAnswer> => {
-          let looked: AddressSource;
+          let looked: LookedUp;
           try {
             looked = await (addressScans.lookup ?? lookupAddressSource)(address);
             lookedName = looked.name;

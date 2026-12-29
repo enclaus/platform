@@ -9,7 +9,9 @@
 import { type Address, type Hex, getAddress, isAddress, toHex } from "viem";
 
 export const SCAN_API_URL = "https://kestrel.enclaus.dev";
+/** Same limits as the scan API: characters of code (comments do not count), and the raw size as sent. */
 export const SCAN_MAX_SOURCE_CHARS = 100_000;
+export const SCAN_MAX_RAW_CHARS = 400_000;
 export const USDG: Address = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
 export const NETWORK = "eip155:4663";
 export const CHAIN_ID = 4663;

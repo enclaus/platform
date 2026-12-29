@@ -49,7 +49,7 @@ const verdict: Verdict = {
   exploitHash: `0x${"22".repeat(32)}`,
   commitment: `0x${"33".repeat(32)}`,
   mode: "TDX",
-  issuedAt: 1_790_000_000n,
+  issuedAt: 1_798_300_000n, // after arbiter 0.6.0 (PQ_VERDICTS_SINCE)
   worker: "0x3333333333333333333333333333333333333333",
 };
 
@@ -63,6 +63,17 @@ describe("verifyVerdict", () => {
     expect(await client.verifyVerdict({ verdict: json, signature, pqSignature })).toEqual({ classical: true, postQuantum: true, ok: true });
     expect(await client.verifyVerdict({ verdict: json, signature })).toEqual({ classical: true, postQuantum: false, ok: false });
     expect(await client.verifyVerdict({ verdict: { ...json, outcome: "condition-false" }, signature, pqSignature })).toEqual({ classical: false, postQuantum: false, ok: false });
+  });
+
+  it("reports postQuantum null for a verdict issued before PQ signatures existed, and false for a newer one without", async () => {
+    const { client, signer } = await arbiter(true);
+    const old = { ...verdict, issuedAt: 1_797_000_000n }; // 2026-12-11, arbiter 0.5.x
+    const oldSignature = await signer.signTypedData(verdictTypedData(old));
+    expect(await client.verifyVerdict({ verdict: verdictToJson(old), signature: oldSignature, pqSignature: null })).toEqual({ classical: true, postQuantum: null, ok: true });
+    // Backdating a new verdict to hide a stripped PQ signature breaks the classical signature.
+    expect(await client.verifyVerdict({ verdict: verdictToJson(old), signature: await signer.signTypedData(verdictTypedData(verdict)) })).toEqual({ classical: false, postQuantum: null, ok: false });
+    const fresh = { ...verdict, issuedAt: 1_798_300_000n }; // after 0.6.0
+    expect(await client.verifyVerdict({ verdict: verdictToJson(fresh), signature: await signer.signTypedData(verdictTypedData(fresh)) })).toEqual({ classical: true, postQuantum: false, ok: false });
   });
 
   it("reports postQuantum null for an arbiter without an ML-DSA key", async () => {

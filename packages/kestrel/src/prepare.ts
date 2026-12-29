@@ -33,10 +33,12 @@ export interface Prepared {
   fallbacks?: Prepared[];
   /** True for the API's own setup (it ignores the caller's Scenario). Also tried when the caller's setup finds nothing. */
   ownSetup?: boolean;
+  /** The contract this setup deploys and scans; null when the caller's own Scenario decides (its target()). */
+  target?: string | null;
 }
 
 /** Why a source cannot be scanned, as a fixed code: logs keep this, never the message (it can quote the source). */
-export type PrepareReason = "does-not-compile" | "exploit-does-not-compile" | "compiler-failed" | "no-deployable-contract";
+export type PrepareReason = "does-not-compile" | "exploit-does-not-compile" | "compiler-failed" | "no-deployable-contract" | "unknown-target";
 
 export class PrepareError extends Error {
   reason: PrepareReason;
@@ -242,9 +244,12 @@ const fillable = (input: AbiParameter): boolean =>
 export function pickTarget(contracts: ContractInfo[], wanted?: string): ContractInfo {
   if (wanted !== undefined) {
     const named = contracts.find((c) => c.name === wanted && c.name !== "Scenario");
-    if (!named) throw new PrepareError("no-deployable-contract", `the source has no contract named ${wanted}, so it was not scanned`);
-    if (!named.deployable) throw new PrepareError("no-deployable-contract", `${wanted} is abstract, an interface or a library, so it cannot be deployed on its own to scan`);
-    if (!named.constructorInputs.every(fillable)) throw new PrepareError("no-deployable-contract", `${wanted}'s constructor takes arguments of types the scan cannot fill (arrays or other complex types), so it was not deployed`);
+    // Each refusal lists what the caller can name instead, so a wrong guess costs one round trip.
+    const choices = deployableNames(contracts);
+    const hint = choices.length ? `. Contracts in the source that the scan can deploy: ${choices.join(", ")}` : ". No contract in the source can be deployed on its own";
+    if (!named) throw new PrepareError("unknown-target", `the source has no contract named ${wanted}, so it was not scanned${hint}`);
+    if (!named.deployable) throw new PrepareError("no-deployable-contract", `${wanted} is abstract, an interface or a library, so it cannot be deployed on its own to scan${hint}`);
+    if (!named.constructorInputs.every(fillable)) throw new PrepareError("no-deployable-contract", `${wanted}'s constructor takes arguments of types the scan cannot fill (arrays or other complex types), so it was not deployed${hint}`);
     return named;
   }
   const candidates = contracts
@@ -253,6 +258,11 @@ export function pickTarget(contracts: ContractInfo[], wanted?: string): Contract
   if (candidates.length === 0) throw new PrepareError("no-deployable-contract", "no contract in the source can be deployed on its own (abstract contracts, interfaces, or constructor arguments of complex types)");
   candidates.sort((a, b) => b.score - a.score || b.index - a.index);
   return candidates[0].c;
+}
+
+/** Names a caller may pass as the target: deployable on their own, with a constructor the scan can fill. At most 30, in source order. */
+export function deployableNames(contracts: ContractInfo[]): string[] {
+  return contracts.filter((c) => c.name !== "Scenario" && c.deployable && c.constructorInputs.every(fillable)).map((c) => c.name).slice(0, 30);
 }
 
 function argumentFor(input: AbiParameter, index: number, deployed: Map<string, string> = new Map()): string {
@@ -573,13 +583,17 @@ export async function prepareScan(request: { source: string; scenarioEth?: strin
     }
   }
   let source = sent;
-  const fallbackSources: { source: string; note: string; ownSetup?: boolean }[] = [];
+  let chosen: string | null = null;
+  const fallbackSources: { source: string; note: string; ownSetup?: boolean; target: string | null }[] = [];
   if (!hasScenario(source)) {
     const target = pickTarget(contracts, request.targetName);
+    chosen = target.name;
     const dialect = solidityDialect(source);
     const plainScenario = scenarioFor(target, contracts, dialect);
     source += plainScenario;
     notes.push(`The source had no Scenario contract, so the scan deployed ${target.name} itself${target.constructorInputs.length ? " with simple constructor values" : ""}.`);
+    const others = request.targetName === undefined ? deployableNames(contracts).filter((name) => name !== target.name) : [];
+    if (others.length) notes.push(`The source holds other contracts the scan could deploy (${others.slice(0, 10).join(", ")}${others.length > 10 ? ", ..." : ""}); Kestrel picked ${target.name}. To check another one, send its name in the target field.`);
     // Tried only when this setup reverts: small numbers, then stubs for addresses the constructor calls.
     let previous = plainScenario;
     for (const [setup, note] of [
@@ -587,22 +601,24 @@ export async function prepareScan(request: { source: string; scenarioEth?: strin
       ["stubs", `The setup with simple constructor values reverted, so the scan deployed ${target.name} with numbers set to 1 and a stub contract for the addresses its constructor calls.`],
     ] as const) {
       const scenario = scenarioFor(target, contracts, dialect, setup);
-      if (scenario !== previous) fallbackSources.push({ source: sent + scenario, note });
+      if (scenario !== previous) fallbackSources.push({ source: sent + scenario, note, target: target.name });
       previous = scenario;
     }
   } else {
+    // A named target must exist even when the caller's Scenario does the deploying (it is also the target of our own fallback setup).
+    if (request.targetName !== undefined) pickTarget(contracts, request.targetName);
     const caller = contracts.find((c) => c.name === "Scenario");
     if (caller && !caller.constructorPayable && caller.constructorInputs.length === 0) {
       source = wrapCallerScenario(source, contracts);
       notes.push("Your Scenario's constructor does not take ETH, so the scan deployed it as it is and then gave its target the scenario's ETH.");
     } else if (caller && caller.constructorInputs.length === 0) {
-      fallbackSources.push({ source: wrapCallerScenario(source, contracts), note: "Your Scenario could not be deployed with the scenario's ETH, so the scan deployed it without ETH and then gave its target the ETH." });
+      fallbackSources.push({ source: wrapCallerScenario(source, contracts), note: "Your Scenario could not be deployed with the scenario's ETH, so the scan deployed it without ETH and then gave its target the ETH.", target: null });
     }
     // Last resort: set the contract up ourselves, ignoring the caller's Scenario (kept, unused, as CallerScenario).
     try {
       const target = pickTarget(contracts, request.targetName);
       const renamed = sent.replace(/\bcontract\s+Scenario\b/, "contract CallerScenario");
-      fallbackSources.push({ source: renamed + scenarioFor(target, contracts, solidityDialect(sent)), note: `Your Scenario could not be deployed, or found nothing, so the scan deployed ${target.name} itself instead.`, ownSetup: true });
+      fallbackSources.push({ source: renamed + scenarioFor(target, contracts, solidityDialect(sent)), note: `Your Scenario could not be deployed, or found nothing, so the scan deployed ${target.name} itself instead.`, ownSetup: true, target: target.name });
     } catch {
       // nothing deployable on its own: no fallback
     }
@@ -616,6 +632,6 @@ export async function prepareScan(request: { source: string; scenarioEth?: strin
   const asked = request.condition ? JSON.stringify(request.condition) : null;
   const guessed = conditions.filter((c) => JSON.stringify(c) !== asked);
   if (conditions.length > 1) notes.push(`Checked ${conditions.length} ways the contract could be broken, starting with the one asked for.`);
-  const fallbacks = fallbackSources.map((f) => ({ source: f.source, scenarioEth, conditions, guessed, notes: [f.note, ...notes.filter((n) => !n.startsWith("Your Scenario"))], ...(f.ownSetup ? { ownSetup: true } : {}) }));
-  return { source, scenarioEth, conditions, guessed, notes, ...(fallbacks.length ? { fallbacks } : {}) };
+  const fallbacks = fallbackSources.map((f) => ({ source: f.source, scenarioEth, conditions, guessed, notes: [f.note, ...notes.filter((n) => !n.startsWith("Your Scenario"))], target: f.target, ...(f.ownSetup ? { ownSetup: true } : {}) }));
+  return { source, scenarioEth, conditions, guessed, notes, target: chosen, ...(fallbacks.length ? { fallbacks } : {}) };
 }

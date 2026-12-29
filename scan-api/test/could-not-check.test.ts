@@ -3,7 +3,7 @@ import { explainCouldNotCheck, withNextStep } from "../src/could-not-check.ts";
 
 describe("could-not-check explanations", () => {
   it("gives a step and a next action for every kind the scan API sends", () => {
-    const kinds = ["not-verified", "multi-file", "fetch-failed", "flatten-failed", "does-not-compile", "compiler-failed", "exploit-does-not-compile", "no-deployable-contract", "setup-reverted", "no-callable-functions", "nothing-scanned", "timeout"];
+    const kinds = ["not-verified", "multi-file", "fetch-failed", "flatten-failed", "does-not-compile", "compiler-failed", "exploit-does-not-compile", "no-deployable-contract", "unknown-target", "setup-reverted", "no-callable-functions", "nothing-scanned", "timeout"];
     for (const kind of kinds) {
       for (const mode of ["address", "source"] as const) {
         const explained = explainCouldNotCheck(kind, mode);
