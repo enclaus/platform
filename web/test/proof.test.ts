@@ -30,6 +30,7 @@ const task: TaskRow = {
   won_at: null,
   public_terms: null,
   holder_min: null,
+  deliver_exploit: 0,
   created_at: 1796135353,
   updated_at: 1796135454,
 };

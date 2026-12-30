@@ -4,6 +4,7 @@ import Link from "next/link";
 import { PageHead, StateBox } from "@/components/PageHead";
 import { StatusBadge } from "@/components/StatusBadge";
 import { TaskActions } from "@/components/TaskActions";
+import { RetestPanel } from "@/components/RetestPanel";
 import { ContestActions } from "@/components/ContestActions";
 import type { TaskTerms } from "@enclaus/core";
 import { contestBountyHeld } from "@/lib/contest";
@@ -14,6 +15,8 @@ import { database } from "@/lib/env";
 import { firstLookEnds, firstLookRules, firstLookViewer, heldBackFrom, utcClock } from "@/lib/first-look";
 import { participationOf, participationText, withLegacy } from "@/lib/participants";
 import { proofEligible } from "@/lib/proof";
+import { retestWindowEnds } from "@/lib/retest-rules";
+import { retestRows, retestView } from "@/lib/retests";
 import { currentWallet } from "@/lib/session";
 import { tokenBuyUrl } from "@/lib/token";
 import { topupEnabled } from "@/lib/topup";
@@ -103,6 +106,8 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   const steps = contest ? contestLifecycle(task, attempts) : lifecycle(task, attempts);
   const publicTerms = contest && task.public_terms ? (JSON.parse(task.public_terms) as TaskTerms) : null;
   const held = contest && ["open", "checking", "won"].includes(task.state) ? await contestBountyHeld(task.requester) : null;
+  const handsOver = !contest && task.deliver_exploit === 1;
+  const retests = handsOver && task.state === "paid" && role === "requester" ? (await retestRows(db, id)).map(retestView) : null;
   // First look: holders (and the requester) can ask now; everyone else sees when it opens.
   const rules = firstLookRules();
   const now = Math.floor(Date.now() / 1000);
@@ -182,6 +187,9 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
           ) : (
             <TaskActions task={publicTask(task)} role={role} wallet={wallet} paymentPending={task.state === "checking" && task.winning_attempt !== null} firstLook={firstLook} topup={topupEnabled()} />
           )}
+          {retests && wallet && task.winning_attempt !== null ? (
+            <RetestPanel taskId={task.id} attempt={task.winning_attempt} wallet={wallet} until={retestWindowEnds(task.updated_at)} open={now < retestWindowEnds(task.updated_at)} retests={retests} />
+          ) : null}
         </aside>
       </div>
     </>

@@ -81,6 +81,8 @@ node packages/mcp/dist/server.js                         # stdio; set ENCLAUS_KE
 | `enclaus_post_task` | Seals a contract and a condition in-process and posts the task |
 | `enclaus_lock` | Locks the bounty in USDG escrow (two calls: summary with a `confirmId`, then confirmation) |
 | `enclaus_refund` | Refunds the bounty after the deadline (two calls, like `enclaus_lock`) |
+| `enclaus_open_exploit` | Opens the exploit you paid for, on this machine (requester, after payment) |
+| `enclaus_retest_fix` / `enclaus_retest_results` | Runs the paid exploit against your fixed code and reads the signed results |
 | `enclaus_free_scan` | A Kestrel scan paid from a token holder's daily free scans |
 | `enclaus_steer_ballot` / `enclaus_steer_vote` | Read or vote in the weekly holder vote on what Kestrel learns next |
 

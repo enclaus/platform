@@ -6,6 +6,7 @@ import { ApiError, isWallet, publicTask, route } from "@/lib/api";
 import { boxesOf, getTask } from "@/lib/db";
 import { database } from "@/lib/env";
 import { firstLookEnds, firstLookRules } from "@/lib/first-look";
+import { retestRows, storedExploitCopy } from "@/lib/retests";
 import { currentWallet } from "@/lib/session";
 
 export const GET = route(async (_request: Request, { params }: { params: Promise<{ id: string }> }) => {
@@ -21,6 +22,9 @@ export const GET = route(async (_request: Request, { params }: { params: Promise
   if (isRequester) {
     boxes.terms = (await boxesOf(db, id, "terms")).map((b) => JSON.parse(b.body));
     boxes.verdicts = (await boxesOf(db, id, "verdict-details")).map((b) => ({ attempt: b.attempt, box: JSON.parse(b.body) }));
+    const copy = await storedExploitCopy(db, id);
+    if (copy) boxes.exploit = [copy];
+    boxes.retests = (await retestRows(db, id)).map((row) => ({ number: row.number, retest: JSON.parse(row.retest_json), signature: row.signature, pqSignature: row.pq_signature, details: row.details ? JSON.parse(row.details) : null }));
   } else if (isWorker) {
     const own = [await recipientIdOf(task.worker_key!), ...(task.worker_key_v2 ? [await recipientIdOf(task.worker_key_v2)] : [])];
     boxes.terms = (await Promise.all(own.map((recipient) => boxesOf(db, id, "terms", recipient)))).flat().map((b) => JSON.parse(b.body));

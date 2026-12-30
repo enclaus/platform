@@ -22,6 +22,9 @@ export interface SettlementRecord {
   commitment: Hex;
   /** The submitting wallet signed into the verdict (arbiter 0.2.0+). Release goes only to this payee. */
   worker?: Address;
+  /** boxHash of the terms and exploit boxes that were judged (arbiter 0.7.0+): only these can be delivered or retested. */
+  termsHash?: Hex;
+  exploitHash?: Hex;
   verdictAt: string;
   agreementId?: string;
   /** Set once the attest is mined and succeeded. */

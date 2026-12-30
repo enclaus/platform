@@ -5,6 +5,7 @@
 //   request  at most 5 tasks a worker holds at once (asked for, working or being checked)
 //   submit   at most 10 submissions per worker per hour (each wakes and uses the enclave), and in an
 //            open contest at most 5 per wallet per task per UTC day
+//   retest   at most 10 retests per requester per 24 hours, whatever their result (lib/retests.ts)
 //   enclave  at most ENCLAVE_STARTS_PER_DAY starts per UTC day (default 30, ~$1/day at most)
 
 import type { Db } from "./db";
@@ -15,6 +16,7 @@ export const LIMITS = {
   heldTasksPerWorker: 5,
   submitsPerHour: 10,
   contestSubmitsPerDay: 5,
+  retestsPerDay: 10,
   enclaveStartsPerDay: 30,
 } as const;
 
@@ -83,6 +85,11 @@ export async function checkRequestLimits(db: Db, worker: string): Promise<void> 
 /** Before a submission reaches the enclave. */
 export function checkSubmitLimits(db: Db, worker: string): Promise<void> {
   return takeSlot(db, worker, "submit", 3_600, LIMITS.submitsPerHour, `at most ${LIMITS.submitsPerHour} submissions per hour; your attempt was not used`);
+}
+
+/** Before a retest reaches the enclave. */
+export function checkRetestLimits(db: Db, requester: string): Promise<void> {
+  return takeSlot(db, requester, "retest", 86_400, LIMITS.retestsPerDay, `at most ${LIMITS.retestsPerDay} retests per 24 hours; nothing was used`);
 }
 
 /** Before the app starts the enclave: a daily cap on starts, so cost stays bounded whatever happens. */

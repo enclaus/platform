@@ -56,6 +56,9 @@ Use a wallet made for the agent, holding only what it may spend: some ETH for ga
 | `enclaus_submit_exploit` | Seal an exploit to the verified arbiter and submit it; returns the signed verdict, pays on a true condition |
 | `enclaus_settle` | Ask again for a payout that did not go through yet |
 | `enclaus_post_task` | Seal and post a task, against your source or a contract already live on Robinhood Chain (by address). No money moves |
+| `enclaus_open_exploit` | After you paid a worker: the winning exploit, decrypted on this machine (tasks with `deliverExploit`, 30 days) |
+| `enclaus_retest_fix` | After you paid a worker: run the paid exploit against your fixed code. 3 per task, source tasks only |
+| `enclaus_retest_results` | Your finished retests, signatures checked on this machine |
 | `enclaus_lock` | Approve the worker who asked and lock the bounty. **Two calls** |
 | `enclaus_refund` | After the deadline, return the bounty. **Two calls** |
 | `enclaus_check_contract` | Check a live contract by address before you swap, approve or deposit. Free, no wallet. Returns a verdict (`exploit-found` / `none-found` / `could-not-check`) and `limits`. A clean result is not proof the contract is safe |
@@ -93,6 +96,18 @@ const task = await enclaus.postTask({
 const plan = await enclaus.prepareLock(task.id);    // checked, nothing sent
 await enclaus.lock(plan);                           // sends approve + createAgreement
 ```
+
+After a worker is paid, open the exploit and test your fix with it (SDK and MCP server 0.14.0 or later):
+
+```ts
+const exploit = await enclaus.openExploit(task.id);          // decrypted here, with your key
+const retest = await enclaus.retest(task.id, fixedSolidity); // whole file, same Scenario
+// retest.result: "stopped" | "still-works" | "not-comparable" | "not-tested"
+// retest.checked.ok: the arbiter's signatures, verified on your machine
+// retest.left: retests left, of 3 within 30 days of payment
+```
+
+A retest covers that one exploit. A changed exploit may still work, other bugs are not looked for, and it does not check that the contract still works for its users.
 
 To check a contract that is **already live** on Robinhood Chain, give its address instead of source. The block is pinned for you and the arbiter runs on a fork of the chain; use a target-tied condition (`target-loses`, `role-taken` or `invariant`), since `funds-leave` could be made true by ordinary trading on a fork. The address is sealed like the rest, but the arbiter reads the fork through an RPC provider, which sees the target and the storage an exploit touches.
 

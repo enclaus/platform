@@ -47,6 +47,8 @@ Each attempt shows on the task page. When an exploit makes the condition true in
 
 Press **Open verdict details** to read what happened in each run. These details are sealed to you only.
 
+Once the worker is paid, the task page also gives you the exploit, and you can run it against your fixed code: 3 retests within 30 days. See [After payment](/docs/tasks.html#after-payment-the-exploit-and-retests).
+
 If the deadline passes without a true verdict, the escrow can be refunded to you. See [Escrow and payment](/docs/escrow.html).
 
 ## You can cancel until you lock

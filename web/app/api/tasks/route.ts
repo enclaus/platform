@@ -11,6 +11,7 @@ import { openTasksFor } from "@/lib/first-look";
 import { currentWallet } from "@/lib/session";
 import { contestTermsJson } from "@/lib/contest";
 import { parseHolderMin } from "@/lib/contest-gate";
+import { arbiterDelivers } from "@/lib/retest-rules";
 import { tokenAddress } from "@/lib/token";
 import { starterWallet } from "@/lib/first-look";
 import { isAddressEqual } from "viem";
@@ -46,6 +47,8 @@ interface CreateBody {
   publicTerms?: unknown;
   /** Contests only: whole tokens a wallet must hold to submit (a holder-only contest). Omit for every wallet. */
   holderMin?: unknown;
+  /** Exclusive tasks: the requester gets the winning exploit after payment. Must match terms.deliverExploit. */
+  deliverExploit?: unknown;
 }
 
 export const POST = route(async (request: Request) => {
@@ -76,16 +79,21 @@ export const POST = route(async (request: Request) => {
     throw new ApiError(400, "publicTerms and holderMin are only for contests; exclusive terms stay sealed");
   }
 
+  if (body.deliverExploit !== undefined && typeof body.deliverExploit !== "boolean") throw new ApiError(400, "deliverExploit must be true or false");
+  const deliverExploit = body.deliverExploit === true;
+  if (deliverExploit && kind === "contest") throw new ApiError(400, "deliverExploit is only for exclusive tasks");
+
   // Limits last, so a malformed request is not counted against the wallet.
   await checkPostLimits(database(), requester);
   const arbiter = await arbiterAttestation();
+  if (deliverExploit && !arbiterDelivers(arbiter.version)) throw new ApiError(409, "the arbiter running now cannot hand over exploits yet; post without deliverExploit");
   const arbiterBox = await checkBox(body.terms?.arbiter, [arbiter.sealingPublicKey, arbiter.sealingPublicKeyV2], "terms for the arbiter");
   const requesterBox = await checkBox(body.terms?.requester, body.requesterKey, "terms for the requester");
   requireFormatV2(arbiterBox.box, "terms for the arbiter");
   requireFormatV2(requesterBox.box, "terms for the requester");
 
   const db = database();
-  await createTask(db, { id: body.id, requester, bountyUsdg: String(body.bountyUsdg), maxAttempts: body.maxAttempts, commitment: body.commitment, publicSummary: summary, deadlineHours: body.deadlineHours, kind, publicTerms, holderMin });
+  await createTask(db, { id: body.id, requester, bountyUsdg: String(body.bountyUsdg), maxAttempts: body.maxAttempts, commitment: body.commitment, publicSummary: summary, deadlineHours: body.deadlineHours, kind, publicTerms, holderMin, deliverExploit });
   await addBox(db, { id: arbiterBox.id, task_id: body.id, kind: "terms", attempt: null, recipient: arbiterBox.box.to, body: JSON.stringify(arbiterBox.box), holder: "arbiter" });
   await addBox(db, { id: requesterBox.id, task_id: body.id, kind: "terms", attempt: null, recipient: requesterBox.box.to, body: JSON.stringify(requesterBox.box), holder: "requester" });
   const task = await applyEvent(db, body.id, "publish");

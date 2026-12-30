@@ -29,7 +29,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { EnclausClient, type LockPlan, type Measure, PILOT_MAX_BOUNTY_USDG, type PaidScanOutcome, type ScanQuote, v4PositionLiquiditySlot } from "@enclaus/sdk";
 
-const VERSION = "0.13.1";
+const VERSION = "0.14.0";
 
 /** The caveats every scan-by-address verdict must carry. */
 const SCAN_LIMITS = [
@@ -412,7 +412,7 @@ server.registerTool(
 
 server.registerTool(
   "enclaus_list_open_tasks",
-  { title: "Open tasks", description: "Tasks waiting for a worker: summary, bounty in USDG, attempts, deadline. The code stays sealed until the requester approves you. Token holders see new tasks 30 minutes early when first look is on (firstLookUntil is set on those).", annotations: { readOnlyHint: true } },
+  { title: "Open tasks", description: "Tasks waiting for a worker: summary, bounty in USDG, attempts, deadline. The code stays sealed until the requester approves you. deliverExploit: true means the requester gets your winning exploit after you are paid. Token holders see new tasks 30 minutes early when first look is on (firstLookUntil is set on those).", annotations: { readOnlyHint: true } },
   tool(async () => client.openTasks()),
 );
 
@@ -470,7 +470,7 @@ server.registerTool(
   {
     title: "Post a sealed task",
     description:
-      "Posts a private exploit check. Two kinds of target: unreleased `source` (one Solidity file with a `Scenario` contract that deploys the target and has `function target() external view returns (address)`), or `deployedContract` — a contract already live on Robinhood Chain, checked on a pinned fork (give its address; the block is pinned for you). Give one, not both. A deployed contract needs a target-tied condition (target-loses, role-taken or invariant); funds-leave is for source only. The condition means 'broken'. Sealed here to the verified arbiter and to you; the server stores ciphertext only. No money moves: you lock the bounty later with enclaus_lock, when a worker asks. Note: for a deployed contract the arbiter forks through an RPC provider, which sees the target address and the storage an exploit reads.",
+      "Posts a private exploit check. Two kinds of target: unreleased `source` (one Solidity file with a `Scenario` contract that deploys the target and has `function target() external view returns (address)`), or `deployedContract` — a contract already live on Robinhood Chain, checked on a pinned fork (give its address; the block is pinned for you). Give one, not both. A deployed contract needs a target-tied condition (target-loses, role-taken or invariant); funds-leave is for source only. The condition means 'broken'. Sealed here to the verified arbiter and to you; the server stores ciphertext only. No money moves: you lock the bounty later with enclaus_lock, when a worker asks. Once a worker is paid, you can open the exploit (enclaus_open_exploit) and test fixes with it (enclaus_retest_fix); workers see this rule before they ask. Note: for a deployed contract the arbiter forks through an RPC provider, which sees the target address and the storage an exploit reads.",
     inputSchema: {
       source: z.string().min(20).max(100_000).optional().describe("Unreleased Solidity source (one file with a Scenario contract). Give this or deployedContract."),
       deployedContract: z.object({ address: z.string().regex(/^0x[0-9a-fA-F]{40}$/), blockNumber: z.string().regex(/^\d+$/).optional() }).optional().describe("A contract already live on Robinhood Chain. The block is pinned a few behind head unless you give one."),
@@ -494,6 +494,40 @@ server.registerTool(
       ...(deployedContract ? { deployedContract: { address: deployedContract.address as `0x${string}`, blockNumber: deployedContract.blockNumber } } : {}),
     });
   }),
+);
+
+server.registerTool(
+  "enclaus_open_exploit",
+  {
+    title: "Open the exploit you paid for",
+    description:
+      "Requester only, once the worker is paid: the winning exploit's source, decrypted on this machine with this wallet's key. For tasks with deliverExploit: true, for 30 days after payment. This is a working exploit: do not publish it or run it against a live contract.",
+    inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/) },
+    annotations: { readOnlyHint: true },
+  },
+  tool(async ({ taskId }: { taskId: string }) => ({ exploitSource: await client.openExploit(taskId) })),
+);
+
+server.registerTool(
+  "enclaus_retest_fix",
+  {
+    title: "Retest fixed code with the paid exploit",
+    description:
+      "Requester only, once the worker is paid: seals your fixed code to the verified arbiter, which runs the paid exploit on the original and on the fix and signs the result. Give the whole Solidity file with the same Scenario contract as the original. Each call uses one of the task's 3 retests (within 30 days of payment, no extra cost) unless the result is not-tested. Results: stopped, still-works, not-comparable (the exploit did not work, but the change could explain it: this does NOT show the bug is gone), not-tested (no answer, for example it does not compile). Only for tasks posted with source. It covers this one exploit, not other bugs or normal use. Can take several minutes; if the call times out, read enclaus_retest_results before calling again.",
+    inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/), fixedSource: z.string().min(20).max(200_000) },
+  },
+  tool(async ({ taskId, fixedSource }: { taskId: string; fixedSource: string }) => client.retest(taskId, fixedSource)),
+);
+
+server.registerTool(
+  "enclaus_retest_results",
+  {
+    title: "Retest results",
+    description: "Requester only: this task's finished retests, with the arbiter's signatures checked on this machine and the details opened (details are deleted 30 days after each retest). Do not rely on a result whose checked.ok is false.",
+    inputSchema: { taskId: z.string().regex(/^[0-9a-f]{16}$/) },
+    annotations: { readOnlyHint: true },
+  },
+  tool(async ({ taskId }: { taskId: string }) => client.retests(taskId)),
 );
 
 server.registerTool(

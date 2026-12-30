@@ -7,7 +7,7 @@ import { createServer as createHttpServer } from "node:http";
 import { beforeEach, describe, expect, it } from "vitest";
 import { type Hex, encodeFunctionData, erc20Abi } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { type AnySealedBox, type QuoteCheck, type XWingKeyPair, boxHashAny, generateKeyPair, generateXWingKeyPair, openAnyText, reportDataOf, sealTo, sealingKeyMessage, sealingKeyV2FromSignature, sealingKeyV3FromSignature } from "@enclaus/core";
+import { type AnySealedBox, type FixSubmission, type QuoteCheck, type Retest, type XWingKeyPair, boxHashAny, fixCommitment, generateKeyPair, generateXWingKeyPair, openAnyText, reportDataOf, retestToJson, retestTypedData, sealTo, sealingKeyMessage, sealingKeyV2FromSignature, sealingKeyV3FromSignature } from "@enclaus/core";
 import { AGREEMENT_ABI, BULL, USDG, expectedTermsHash } from "@enclaus/escrow";
 import { EnclausClient, EnclausError, SEALING_SECRET_MISSING, parsePublishedBuilds } from "../src/index.ts";
 
@@ -460,6 +460,89 @@ describe("EnclausClient", () => {
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe("exploit hand-over and retests", () => {
+    const source = "pragma solidity 0.8.24;\ncontract Scenario { function target() external view returns (address) { return address(this); } }";
+    const newTask = { source, condition: { template: "role-taken" as const, getter: "owner()" }, bountyUsdg: "1", summary: "hand-over test" };
+    const HASH = `0x${"44".repeat(32)}` as Hex;
+    let retests: Record<string, unknown>[];
+    /** Changes the signed answer, as a dishonest app or arbiter would. */
+    let tamper: (retest: Retest) => Retest;
+    let starting: number;
+
+    /** The usual fake plus arbiter 0.7.0 and the two new routes, for a task whose first attempt won. */
+    function paidClient(version = "0.7.0") {
+      retests = [];
+      tamper = (retest) => retest;
+      starting = 0;
+      (fake as Fake & { doc: Record<string, unknown> }).doc.version = version;
+      const fetchImpl: typeof fetch = async (input, init) => {
+        const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+        const match = String(input).match(/\/api\/tasks\/([0-9a-f]{16})(\/deliver|\/retest)?$/);
+        const stored = match ? fake.tasks.get(match[1]) : undefined;
+        if (!match || !stored) return fakeFetch(input, init);
+        const id = match[1];
+        if (!match[2]) return json({ task: stored.task, role: "requester", boxes: { terms: stored.boxes, retests }, attempts: [{ attempt: 1, outcome: "condition-false" }, { attempt: 2, outcome: "condition-true" }] });
+        if (starting-- > 0) return json({ error: "the arbiter did not answer in time; nothing was used, try again" }, 503);
+        const owner = (await openForArbiter(id)).requesterKey as string;
+        if (match[2] === "/deliver") return json({ exploit: await sealTo("contract Exploit {}", owner, `delivered-exploit:${id}:2`) });
+        const { fix, number } = JSON.parse(String(init!.body)) as { fix: AnySealedBox; number: number };
+        const opened = JSON.parse(await openAnyText(fix, { v2: fake.arbiterKeyV2 }, `fix:${id}:${number}`)) as FixSubmission;
+        const retest = tamper({ taskId: id, attempt: 2, number, result: "stopped", termsHash: HASH, exploitHash: HASH, fixHash: `0x${await boxHashAny(fix)}`, fixCommitment: fixCommitment(opened.source, opened.salt), mode: "TDX", issuedAt: 1_798_700_000n });
+        const entry = { number, retest: retestToJson(retest), signature: await fake.signer.signTypedData(retestTypedData(retest)), pqSignature: null, details: await sealTo(JSON.stringify({ message: "ok", changes: [], fixSalt: opened.salt }), owner, `retest:${id}:${number}`) };
+        retests.push(entry);
+        return json({ ...entry, left: 3 - retests.length });
+      };
+      return new EnclausClient({ account: privateKeyToAccount(generatePrivateKey()), baseUrl: BASE, publishedBuildsUrl: PUBLISHED, fetchImpl, verifyQuote: async () => fake.quoteCheck, sealingSecret: newSecret() });
+    }
+    async function paidTask(me: EnclausClient) {
+      const { id } = await me.postTask(newTask);
+      Object.assign(fake.tasks.get(id)!.task, { state: "paid", deliverExploit: true });
+      return id;
+    }
+
+    it("puts the rule in the sealed terms only when the arbiter can deliver, never in a contest", async () => {
+      const me = paidClient();
+      expect((await openForArbiter((await me.postTask(newTask)).id)).deliverExploit).toBe(true);
+      expect((await openForArbiter((await me.postTask({ ...newTask, contest: true })).id)).deliverExploit).toBeUndefined();
+      expect((await openForArbiter((await paidClient("0.6.0").postTask(newTask)).id)).deliverExploit).toBeUndefined();
+    });
+
+    it("opens the paid exploit, and refuses a task without the rule", async () => {
+      const me = paidClient();
+      const id = await paidTask(me);
+      expect(await me.openExploit(id)).toBe("contract Exploit {}");
+      fake.tasks.get(id)!.task.deliverExploit = false;
+      await expect(me.openExploit(id)).rejects.toMatchObject({ status: 409 });
+      await expect(me.retest(id, "contract Fixed {}")).rejects.toMatchObject({ status: 409 });
+    });
+
+    it("retests a fix, numbers the next one, and reads the results back", async () => {
+      const me = paidClient();
+      const id = await paidTask(me);
+      expect(await me.retest(id, "contract Fixed {}")).toMatchObject({ number: 1, result: "stopped", left: 2, checked: { ok: true }, details: { message: "ok" } });
+      expect(await me.retest(id, "contract Fixed2 {}")).toMatchObject({ number: 2, left: 1 });
+      retests[0].details = null; // deleted after 30 days
+      expect((await me.retests(id)).map((entry) => [entry.number, entry.checked.ok, entry.details === null])).toEqual([[1, true, true], [2, true, false]]);
+    });
+
+    it("refuses a signed result about other code, and flags a wrong signature", async () => {
+      const me = paidClient();
+      const id = await paidTask(me);
+      tamper = (retest) => ({ ...retest, fixCommitment: HASH });
+      await expect(me.retest(id, "contract Fixed {}")).rejects.toThrow("not about the code");
+      retests[0].retest = { ...(retests[0].retest as object), result: "still-works" };
+      expect((await me.retests(id))[0].checked).toMatchObject({ classical: false, ok: false });
+    });
+
+    it("does not repeat a run that got no answer in time", async () => {
+      const me = paidClient();
+      const id = await paidTask(me);
+      starting = 1;
+      await expect(me.retest(id, "contract Fixed {}")).rejects.toMatchObject({ status: 503 });
+      expect(retests).toHaveLength(0);
     });
   });
 

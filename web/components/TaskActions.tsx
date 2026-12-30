@@ -179,6 +179,11 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
     <button className={`button ${kind} chamfer`} type="button" onClick={onClick} disabled={disabled}>{label}</button>
   );
 
+  // Fixed when the task was posted and part of its sealed terms; workers see it before they ask.
+  const exploitRule = task.deliverExploit
+    ? "If your exploit works, the requester gets its source once you are paid, and may run it against fixed versions of the contract."
+    : "Your exploit is sealed to the arbiter. The requester sees only the verdict and the run details.";
+
   let actions: React.ReactNode = null;
   if (signedOut && task.state === "open" && firstLook) {
     actions = <p className="hint">First look for token holders: every wallet can ask for this task from {firstLook.until}. Holders can sign in (sidebar) to ask now. <a href="/docs/token">How first look works</a></p>;
@@ -222,6 +227,7 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
               <label htmlFor="exploit">Exploit.sol (attempt {task.attemptsUsed + 1} of {task.maxAttempts})</label>
               <textarea id="exploit" rows={12} spellCheck={false} value={exploit} onChange={(e) => setExploit(e.target.value)} placeholder={"pragma solidity 0.8.24;\n\ncontract Exploit {\n    function run(address target) external { ... }\n}"} />
             </div>
+            <p className="hint">{exploitRule}</p>
             {button("Seal and submit", submit)}
           </>
         ) : null}
@@ -234,6 +240,7 @@ export function TaskActions({ task, role, wallet, paymentPending, firstLook = nu
     actions = (
       <>
         {firstLook ? <span className="status status--info">First look for holders until {firstLook.until}</span> : null}
+        <p className="hint">{exploitRule}</p>
         <p className="hint">Asking shares your wallet with the requester. You see the sealed terms only after they approve you.</p>
         {button("Request this task", request)}
       </>

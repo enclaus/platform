@@ -47,6 +47,8 @@ export interface PublicTask {
   wonAt: number | null;
   /** Contests: whole tokens a wallet must hold to submit, or null when every wallet may. */
   holderMin: string | null;
+  /** The requester gets the winning exploit once the worker is paid. */
+  deliverExploit: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -62,9 +64,10 @@ export function deadlineText(hours: number): string {
 export const EXPLORER = "https://robinhoodchain.blockscout.com";
 
 /** The opened terms as text for the sealed-view boxes: condition, then the target (source, or a deployed contract and its block). */
-export function termsText(terms: { condition: unknown; maxAttempts?: number; target: { kind: "source"; source: string; scenarioEth: string } | { kind: "fork"; address: string; blockNumber: string } }): string {
+export function termsText(terms: { condition: unknown; maxAttempts?: number; deliverExploit?: true; target: { kind: "source"; source: string; scenarioEth: string } | { kind: "fork"; address: string; blockNumber: string } }): string {
   const lines = [`condition: ${JSON.stringify(terms.condition)}`];
   if (terms.maxAttempts !== undefined) lines.push(`attempts:  ${terms.maxAttempts}`);
+  if (terms.deliverExploit) lines.push("exploit:   goes to the requester once the worker is paid");
   if (terms.target.kind === "fork") {
     lines.push(`contract:  ${terms.target.address} (deployed, Robinhood Chain)`, `block:     ${terms.target.blockNumber} (the arbiter runs on a copy of the chain at this block)`, `source:    ${EXPLORER}/address/${terms.target.address}?tab=contract`);
     return lines.join("\n");

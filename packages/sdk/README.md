@@ -1,6 +1,6 @@
 # @enclaus/sdk
 
-Library for [Enclaus](https://enclaus.dev) on Robinhood Chain: sign in with a wallet, verify the arbiter's Intel TDX enclave locally, seal and post exploit-check tasks, lock bounties in Bull's USDG escrow (every transaction checked before signing), open terms, submit exploits, settle and refund.
+Library for [Enclaus](https://enclaus.dev) on Robinhood Chain: sign in with a wallet, verify the arbiter's Intel TDX enclave locally, seal and post exploit-check tasks, lock bounties in Bull's USDG escrow (every transaction checked before signing), open terms, submit exploits, settle and refund, then open the paid exploit and retest a fix with it.
 
 ```ts
 import { EnclausClient } from "@enclaus/sdk";

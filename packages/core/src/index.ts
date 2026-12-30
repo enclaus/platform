@@ -5,6 +5,7 @@ export * from "./sealing.ts";
 export * from "./sealing-v2.ts";
 export * from "./verdict.ts";
 export * from "./verdict-pq.ts";
+export * from "./retest.ts";
 export * from "./source-size.ts";
 export * from "./identity.ts";
 export * from "./attestation.ts";

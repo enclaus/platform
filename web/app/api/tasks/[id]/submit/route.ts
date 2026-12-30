@@ -52,7 +52,8 @@ export const POST = route(async (request: Request, { params }: { params: Promise
   const response = await arbiterFetch("/check", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ taskId: id, attempt, terms: JSON.parse(termsForArbiter.body), exploit: exploit.box }),
+    // Tasks that hand over the exploit name the worker in the verdict, and the arbiter pays only that wallet.
+    body: JSON.stringify({ taskId: id, attempt, terms: JSON.parse(termsForArbiter.body), exploit: exploit.box, ...(task.deliver_exploit === 1 ? { worker } : {}) }),
   });
   if (!response) throw new ApiError(503, "the arbiter is not reachable; your attempt was not used");
   const result = await response.json();
@@ -61,6 +62,7 @@ export const POST = route(async (request: Request, { params }: { params: Promise
   const verdict: Verdict = verdictFromJson(result.verdict);
   const signed = verdict.taskId === id && verdict.attempt === attempt ? await checkVerdictSignatures(verdict, result.signature, result.pqSignature, arbiter) : false;
   if (!signed) throw new ApiError(502, "the verdict signature does not match the arbiter; nothing was recorded");
+  if (task.deliver_exploit === 1 && !isWallet(verdict.worker ?? null, worker)) throw new ApiError(502, "the verdict does not name your wallet; nothing was recorded");
   // The arbiter signs the commitment it recomputed from the sealed terms. If it differs from the one
   // the escrow was locked against, the requester sealed different terms than they committed to:
   // the arbiter could never release this escrow, so say so instead of burning the attempt.

@@ -52,6 +52,8 @@ export interface TaskRow {
   public_terms: string | null;
   /** Contests only: whole tokens a wallet must hold to submit (a decimal string), or null for every wallet. */
   holder_min: string | null;
+  /** 1: the requester gets the winning exploit once the worker is paid (migration 0016). Always 0 for contests. */
+  deliver_exploit: number;
   created_at: number;
   updated_at: number;
 }
@@ -88,6 +90,8 @@ export interface NewTask {
   publicTerms?: string;
   /** Contests only: whole tokens a wallet must hold to submit (validated by parseHolderMin). */
   holderMin?: string;
+  /** The requester gets the winning exploit after payment; the same term is in the sealed terms. */
+  deliverExploit?: boolean;
 }
 
 export async function createTask(db: Db, task: NewTask): Promise<TaskRow> {
@@ -96,10 +100,10 @@ export async function createTask(db: Db, task: NewTask): Promise<TaskRow> {
   const now = nowSeconds();
   await db
     .prepare(
-      `INSERT INTO tasks (id, requester, kind, bounty_usdg, max_attempts, commitment, public_summary, deadline_hours, public_terms, holder_min, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tasks (id, requester, kind, bounty_usdg, max_attempts, commitment, public_summary, deadline_hours, public_terms, holder_min, deliver_exploit, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(id, task.requester, task.kind ?? "exclusive", task.bountyUsdg, task.maxAttempts, task.commitment, task.publicSummary, task.deadlineHours, task.publicTerms ?? null, task.holderMin ?? null, now, now)
+    .bind(id, task.requester, task.kind ?? "exclusive", task.bountyUsdg, task.maxAttempts, task.commitment, task.publicSummary, task.deadlineHours, task.publicTerms ?? null, task.holderMin ?? null, task.deliverExploit ? 1 : 0, now, now)
     .run();
   return (await getTask(db, id))!;
 }

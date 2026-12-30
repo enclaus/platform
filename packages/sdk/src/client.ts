@@ -28,14 +28,19 @@ import {
   type Condition,
   type KeyPair,
   type AnySealedBox,
+  type FixSubmission,
+  type RetestJson,
+  type RetestOutcome,
   type TaskTerms,
   FINAL_STATES,
   boxHashAny,
   commitmentOfTerms,
   findOwnBox,
+  fixCommitment,
   openAnyText,
   parseSealingSecret,
   randomSalt,
+  retestFromJson,
   sealTo,
   sealingKeyFromSignature,
   sealingKeyMessage,
@@ -43,8 +48,11 @@ import {
   sealingKeyV3FromSignature,
   type XWingKeyPair,
   signInMessage,
+  validateFix,
   validateTerms,
   verifyArbiterAttestation,
+  verifyRetest,
+  verifyRetestPq,
   verifyVerdict as verifyVerdictClassical,
   verifyVerdictPq,
   verdictFromJson,
@@ -84,6 +92,8 @@ export interface PublicTask {
   agreementId: string | null;
   agreementExpiresAt: number | null;
   agreementContract: string | null;
+  /** True when the requester gets the winning exploit once the worker is paid. Workers: read this before you ask. */
+  deliverExploit?: boolean;
   lockTx: string | null;
   releaseTx: string | null;
   refundTx: string | null;
@@ -159,6 +169,32 @@ export interface VerifiedArbiter {
   verdictPublicKeyPq: string | null;
   composeHash: string;
   tcbStatus: string;
+  /** True from arbiter 0.7.0 on: it can hand a paid exploit to the requester and retest fixes. */
+  deliversExploits: boolean;
+}
+
+/** One retest of fixed code with the exploit that was paid for, checked and opened on this machine. */
+export interface RetestReport {
+  number: number;
+  /**
+   * "stopped": the exploit works on the original and not on the fix. "still-works": it works on both.
+   * "not-comparable": it did not work, but the code changed in a way that could explain that, so it does
+   * not show the bug is gone. "not-tested": no answer (for example the fix does not compile); not counted.
+   */
+  result: RetestOutcome;
+  issuedAt: number;
+  /** The arbiter's signatures, checked here. Do not rely on `result` when `checked.ok` is false. */
+  checked: { classical: boolean; postQuantum: boolean | null; ok: boolean };
+  /** Why, what changed, and the salt that proves which code was tested. Null once deleted (after 30 days). */
+  details: { message: string; changes: string[]; fixSalt: Hex } | null;
+}
+
+/** A retest as the app returns it. */
+interface SignedRetest {
+  retest: RetestJson;
+  signature: Hex;
+  pqSignature?: string | null;
+  details: AnySealedBox | null;
 }
 
 /** A signed verdict as the app returns it (GET /api/tasks/:id attempts, or a submit answer). */
@@ -277,6 +313,12 @@ export class EnclausError extends Error {
 
 /** Task states after which nothing changes. */
 const FINISHED: ReadonlySet<string> = FINAL_STATES;
+
+/** Handing over exploits came with arbiter 0.7.0. The version is a hint from the app; it decides nothing about trust. */
+function deliversExploits(version: string | undefined): boolean {
+  const [major, minor] = (version ?? "").split(".").map(Number);
+  return major > 0 || (major === 0 && minor >= 7);
+}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -432,11 +474,11 @@ export class EnclausClient {
   async verifyArbiter(): Promise<VerifiedArbiter> {
     if (this.arbiter) return this.arbiter;
     const response = await this.fetchImpl(`${this.baseUrl}/api/arbiter`, { cache: "no-store" });
-    const doc = (await response.json()) as ArbiterAttestationDoc & { error?: string };
+    const doc = (await response.json()) as ArbiterAttestationDoc & { version?: string; error?: string };
     if (!response.ok) throw new EnclausError(response.status, doc.error ?? "the arbiter's attestation is not available");
     const published = await this.publishedComposeHashes();
     const result = await verifyArbiterAttestation(doc, { verifyQuote: this.verifyQuote, publishedComposeHashes: published });
-    this.arbiter = { sealingPublicKey: result.sealingPublicKey, sealingPublicKeyV2: result.sealingPublicKeyV2, signer: result.signer as Address, verdictPublicKeyPq: result.verdictPublicKeyPq, composeHash: result.composeHash, tcbStatus: result.tcbStatus };
+    this.arbiter = { sealingPublicKey: result.sealingPublicKey, sealingPublicKeyV2: result.sealingPublicKeyV2, signer: result.signer as Address, verdictPublicKeyPq: result.verdictPublicKeyPq, composeHash: result.composeHash, tcbStatus: result.tcbStatus, deliversExploits: deliversExploits(doc.version) };
     return this.arbiter;
   }
 
@@ -488,7 +530,7 @@ export class EnclausClient {
     return (await this.api<{ tasks: PublicTask[] }>("/api/tasks?view=work")).tasks;
   }
 
-  async task(id: string): Promise<{ task: PublicTask; role: string; boxes: { terms?: AnySealedBox[] }; attempts: unknown[]; publicTerms?: TaskTerms | null }> {
+  async task(id: string): Promise<{ task: PublicTask; role: string; boxes: { terms?: AnySealedBox[]; retests?: (SignedRetest & { number: number })[] }; attempts: unknown[]; publicTerms?: TaskTerms | null }> {
     return this.api(`/api/tasks/${encodeURIComponent(id)}`);
   }
 
@@ -603,7 +645,11 @@ export class EnclausClient {
 
   // ---------------------------------------------------------------- requester
 
-  /** Seals a new task (to the verified arbiter and to this wallet) and posts it. No money moves yet. */
+  /**
+   * Seals a new task (to the verified arbiter and to this wallet) and posts it. No money moves yet.
+   * Exclusive tasks carry the hand-over rule, as in the app: once the worker is paid, this wallet can open
+   * the exploit (openExploit) and test fixes with it (retest). Workers see the rule before they ask.
+   */
   async postTask(input: NewTask): Promise<PublicTask> {
     amountUnits(input.bountyUsdg); // positive, <= 6 decimals, <= the pilot cap
     if (input.holderMinTokens !== undefined && !input.contest) throw new EnclausError(400, "holderMinTokens is only for contests");
@@ -616,6 +662,7 @@ export class EnclausClient {
     if (input.source !== undefined && input.deployedContract !== undefined) throw new EnclausError(400, "give source or deployedContract, not both");
     const target = await this.taskTarget(input);
     const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const deliverExploit = !input.contest && arbiter.deliversExploits;
     const terms: TaskTerms = {
       v: 1,
       taskId: id,
@@ -626,11 +673,12 @@ export class EnclausClient {
       requesterKey: ownKey,
       salt: randomSalt(),
       ...(input.contest ? { contest: true as const } : {}),
+      ...(deliverExploit ? { deliverExploit: true as const } : {}),
     };
     validateTerms(terms, id);
     const text = JSON.stringify(terms);
     const sealed = { arbiter: await sealTo(text, arbiterKey, `task-terms:${id}`), requester: await sealTo(text, ownKey, `task-terms:${id}`) };
-    const body = { id, commitment: commitmentOfTerms(terms), bountyUsdg: input.bountyUsdg, maxAttempts: terms.maxAttempts, deadlineHours: input.deadlineHours ?? 72, summary: input.summary, terms: sealed, requesterKey: ownKey, ...(input.contest ? { kind: "contest", publicTerms: terms, ...(input.holderMinTokens !== undefined ? { holderMin: input.holderMinTokens } : {}) } : {}) };
+    const body = { id, commitment: commitmentOfTerms(terms), bountyUsdg: input.bountyUsdg, maxAttempts: terms.maxAttempts, deadlineHours: input.deadlineHours ?? 72, summary: input.summary, terms: sealed, requesterKey: ownKey, ...(input.contest ? { kind: "contest", publicTerms: terms, ...(input.holderMinTokens !== undefined ? { holderMin: input.holderMinTokens } : {}) } : { deliverExploit }) };
     return (await this.api<{ task: PublicTask }>("/api/tasks", body)).task;
   }
 
@@ -697,6 +745,78 @@ export class EnclausClient {
     const contract = (task.agreementContract ?? BULL_AGREEMENTS[BULL_AGREEMENTS.length - 1]) as Address;
     const txHash = await this.send(refundTx(BigInt(task.agreementId), contract));
     return (await this.api<{ task: PublicTask }>(`/api/tasks/${encodeURIComponent(id)}/refund`, { txHash })).task;
+  }
+
+  // ---------------------------------------------------------------- after payment: exploit and retests
+
+  /**
+   * The exploit you paid for, opened with this wallet's key. Requester only, for tasks with `deliverExploit`,
+   * once the worker is paid and for 30 days after. Waits if the arbiter's enclave is starting.
+   */
+  async openExploit(id: string, waitSeconds = 240): Promise<string> {
+    const detail = await this.task(id);
+    if (!detail.task.deliverExploit) throw new EnclausError(409, "this task does not hand over its exploit: only tasks posted with that rule do");
+    const attempt = (detail.attempts as { attempt: number; outcome: string | null }[]).find((entry) => entry.outcome === "condition-true")?.attempt;
+    if (attempt === undefined) throw new EnclausError(409, "no exploit has been confirmed for this task");
+    const { exploit } = await this.whileArbiterStarts(waitSeconds, () => this.api<{ exploit: AnySealedBox }>(`/api/tasks/${encodeURIComponent(id)}/deliver`, {}));
+    return openAnyText(exploit, await this.sealingKeys(), `delivered-exploit:${id}:${attempt}`);
+  }
+
+  /**
+   * Runs the paid exploit against your fixed code: the whole file, with the same Scenario as the original.
+   * 3 per task within 30 days of payment, at no extra cost; "not-tested" is not counted. Tasks posted with
+   * source only. The fix is sealed to the verified arbiter and not stored. It covers this one exploit: it
+   * does not look for other bugs or check that the contract still works. Can take a few minutes; if the
+   * connection drops, look at retests() before sending it again.
+   */
+  async retest(id: string, fixedSource: string, waitSeconds = 240): Promise<RetestReport & { left: number }> {
+    const fix: FixSubmission = { v: 1, source: fixedSource, salt: randomSalt() };
+    validateFix(fix);
+    const arbiter = await this.verifyArbiter();
+    if (!arbiter.sealingPublicKeyV2) throw new EnclausError(503, "the verified arbiter has no X-Wing (format v2) key, so nothing is sealed to it");
+    const { task, boxes } = await this.task(id);
+    if (!task.deliverExploit) throw new EnclausError(409, "this task has no retests: only tasks posted with the hand-over rule do");
+    if ((await this.openTerms(id)).target.kind !== "source") throw new EnclausError(400, "retests are for tasks posted with source, not for a deployed contract");
+    const number = Math.max(0, ...(boxes.retests ?? []).map((entry) => entry.number)) + 1;
+    const box = await sealTo(JSON.stringify(fix), arbiter.sealingPublicKeyV2, `fix:${id}:${number}`);
+    const answer = await this.whileArbiterStarts(waitSeconds, () => this.api<SignedRetest & { left: number }>(`/api/tasks/${encodeURIComponent(id)}/retest`, { fix: box, number }));
+    const sent = { fixHash: `0x${await boxHashAny(box)}`, fixCommitment: fixCommitment(fix.source, fix.salt) };
+    // The arbiter signed what it opened: it must be the very box and code sent here.
+    if (answer.retest.number !== number || answer.retest.fixHash.toLowerCase() !== sent.fixHash.toLowerCase() || answer.retest.fixCommitment.toLowerCase() !== sent.fixCommitment.toLowerCase()) {
+      throw new EnclausError(502, "the signed retest is not about the code that was sent");
+    }
+    return { ...(await this.retestReport(id, answer)), left: answer.left };
+  }
+
+  /** This task's finished retests, each checked and opened here. Requester only; empty for anyone else. */
+  async retests(id: string): Promise<RetestReport[]> {
+    const { boxes } = await this.task(id);
+    return Promise.all((boxes.retests ?? []).map((entry) => this.retestReport(id, entry)));
+  }
+
+  private async retestReport(id: string, signed: SignedRetest): Promise<RetestReport> {
+    const arbiter = await this.verifyArbiter();
+    const retest = retestFromJson(signed.retest);
+    if (retest.taskId !== id) throw new EnclausError(502, "the signed retest is about another task");
+    const classical = await verifyRetest(retest, signed.signature, arbiter.signer).catch(() => false);
+    // Every arbiter that can retest also has an ML-DSA key, so a missing PQ signature is a failure here.
+    const postQuantum = arbiter.verdictPublicKeyPq ? !!signed.pqSignature && verifyRetestPq(retest, signed.pqSignature, arbiter.verdictPublicKeyPq) : null;
+    const details = signed.details ? JSON.parse(await openAnyText(signed.details, await this.sealingKeys(), `retest:${id}:${retest.number}`)) : null;
+    return { number: retest.number, result: retest.result, issuedAt: Number(retest.issuedAt), checked: { classical, postQuantum, ok: classical && postQuantum !== false }, details };
+  }
+
+  /** Repeats a call while the enclave starts (503, nothing used). A run that got no answer in time is not repeated. */
+  private async whileArbiterStarts<T>(waitSeconds: number, call: () => Promise<T>): Promise<T> {
+    const started = Date.now();
+    for (;;) {
+      try {
+        return await call();
+      } catch (error) {
+        const starting = error instanceof EnclausError && error.status === 503 && !/did not answer in time/.test(error.message);
+        if (!starting || Date.now() - started > waitSeconds * 1000) throw error;
+        await sleep(15_000);
+      }
+    }
   }
 
   // ---------------------------------------------------------------- paid Kestrel scans

@@ -74,6 +74,8 @@ Public market numbers, the same as the [Stats page](/stats). No sign in. Recalcu
 
 Versioned market metrics, the same as the [Metrics page](/metrics), built so every figure can be checked. No sign in. `v` is the format version; `block` is the Robinhood Chain head when the numbers were built (null if the RPC was unreachable). Only public facts are counted: task state, kind, bounty, dates and transactions, verdict outcomes, and the scan API's daily counts. Tasks involving our own test wallets are left out.
 
+`activity` counts who is using it, as numbers only. `walletsSignedIn` is distinct wallets that signed in each UTC day (`today`, `last7Days` as the daily counts added up, and `byDay`): a sign-in is kept only as a hash with that day's random salt, and when the day ends the count is saved and the salt and hashes are deleted. While a day is open, its salt and hashes are in our database together, so we could check a known address against them until the day ends. `partnersActive` is how many partner keys, held by agents and integrations, sent at least one scan that day. Either is null when it is not available.
+
 ```json
 {
   "v": 1,
@@ -169,6 +171,7 @@ A task as the API returns it:
   "agreementId": "23",
   "agreementExpiresAt": 1796300000,
   "worker": "0x...",
+  "deliverExploit": true,
   "lockTx": "0x...",
   "releaseTx": null,
   "createdAt": 1796030000,
@@ -178,7 +181,7 @@ A task as the API returns it:
 
 States: `open` (published), `requested` (a worker asked), `working` (locked to that worker), `checking`, `exhausted` (no attempts left), `paid`, `refunded`, `cancelled`.
 
-`kind` is `exclusive` (one approved worker, as above) or `contest` (an [open contest](/docs/workers.html#open-contests): any wallet may submit). Contests use `open`, `checking` (one entry being judged), `won` (winner fixed, `worker` is the winner), `paying` (bounty locked for the winner), `paid`, `expired` (deadline passed with no winner, nothing was locked) and `cancelled`. Every task also carries its `commitment`, and contests their `wonAt`.
+`kind` is `exclusive` (one approved worker, as above) or `contest` (an [open contest](/docs/workers.html#open-contests): any wallet may submit). Contests use `open`, `checking` (one entry being judged), `won` (winner fixed, `worker` is the winner), `paying` (bounty locked for the winner), `paid`, `expired` (deadline passed with no winner, nothing was locked) and `cancelled`. Every task also carries its `commitment`, and contests their `wonAt`. `deliverExploit` is `true` when the requester gets the winning exploit once the worker is paid.
 
 ### GET /api/tasks?view=open|mine|work
 
@@ -195,7 +198,7 @@ States: `open` (published), `requested` (a worker asked), `working` (locked to t
 }
 ```
 
-`boxes` holds only what you can open: the requester gets the terms and the verdict details, the locked worker gets the terms sealed to its key, anyone else gets nothing. For an open contest, `publicTerms` holds the terms in the clear (salt included); check `commitmentOfTerms(publicTerms) == task.commitment` before you rely on them. It is `null` for exclusive tasks.
+`boxes` holds only what you can open: the requester gets the terms and the verdict details, the locked worker gets the terms sealed to its key, anyone else gets nothing. After a paid task with `deliverExploit`, the requester also gets `exploit` (its copy, once asked for) and `retests`: `[{ "number", "retest", "signature", "pqSignature", "details" }]`. For an open contest, `publicTerms` holds the terms in the clear (salt included); check `commitmentOfTerms(publicTerms) == task.commitment` before you rely on them. It is `null` for exclusive tasks.
 
 ### POST /api/tasks (requester)
 
@@ -210,9 +213,12 @@ Creates and publishes a task. The browser does all sealing; the server checks th
   "deadlineHours": 72,
   "summary": "One public line",
   "requesterKey": "<your v3 X-Wing public key (signature + sealing secret), hex>",
-  "terms": { "arbiter": { "...sealed box" }, "requester": { "...sealed box" } }
+  "terms": { "arbiter": { "...sealed box" }, "requester": { "...sealed box" } },
+  "deliverExploit": true
 }
 ```
+
+`deliverExploit` (exclusive tasks only) must match `deliverExploit: true` in the sealed terms; leave it out of both for a task without the hand-over. The post form and the SDK set it on every new exclusive task. 409 when the running arbiter is older than 0.7.0 (`version` in `GET /api/arbiter`).
 
 Every sealed box must use format v2 (X-Wing) since 2026-12-15: new tasks, requests and exploits sealed in v1 get a 400 that says to update the SDK or MCP server to 0.5.0 or later. Boxes stored earlier still open.
 
@@ -263,3 +269,19 @@ Open contests: no request first. Send `{ "exploit", "attempt" }` with the number
 ### POST /api/tasks/:id/settle (requester or worker)
 
 Retries a pending payout. Returns 200 when paid, 202 with `pending` when not.
+
+### POST /api/tasks/:id/deliver (requester, after payment)
+
+Body `{}`. For a paid task with `deliverExploit`, returns `{ "exploit" }`: the winning exploit sealed to the `requesterKey` in the terms, context `delivered-exploit:<id>:<winning attempt>`. 409 before payment or without the rule, 410 after 30 days, 503 while the enclave starts (nothing is used; ask again).
+
+### POST /api/tasks/:id/retest (requester, after payment)
+
+```json
+{ "fix": { "...sealed box to the arbiter, context fix:<id>:<number>" }, "number": 1 }
+```
+
+The box holds `{ "v": 1, "source": "<the whole fixed file, same Scenario>", "salt": "0x<32 random bytes>" }`. `number` is the highest finished retest plus one; a 409 names the right one. The arbiter runs the paid exploit on the original and on the fix. Returns `{ "retest", "signature", "pqSignature", "details", "left" }`.
+
+`retest.result` is `stopped`, `still-works`, `not-comparable` or `not-tested` ([what they mean](/docs/tasks.html#after-payment-the-exploit-and-retests)). `retest` is signed as the EIP-712 type `Retest` in the same domain as verdicts, and with ML-DSA-65 under the context `enclaus/retest/v1`; it names the hashes of the boxes and a salted commitment to the fixed code. Check it with `verifyRetest` and `verifyRetestPq` from `@enclaus/core`. `details` opens with context `retest:<id>:<number>`.
+
+3 retests per task within 30 days of payment; `not-tested` does not count. At most 10 calls per wallet per 24 hours. Source tasks only. The fix is not stored. A 503 that says the arbiter did not answer in time used no retest.

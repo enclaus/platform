@@ -11,6 +11,7 @@ import { SealingSecretNeeded, sealingPlan } from "@/lib/client/keys";
 import { errorText, readOnRobinhood } from "@/lib/client/wallet";
 import { type ImportedDraft, parseTaskDraft } from "@/lib/task-draft-import";
 import { type PrefillFrom, takePrefill, withScenarioStarter } from "@/lib/task-prefill";
+import { RETESTS_INCLUDED, RETEST_DAYS, arbiterDelivers } from "@/lib/retest-rules";
 import { usdg } from "@/lib/task-view";
 import { BrowserCheckLine, useBrowserVerify } from "./BrowserVerify";
 import { SealingSecretPanel } from "./SealingSecretPanel";
@@ -27,6 +28,7 @@ interface Arbiter {
   signer: string;
   sealingPublicKey: string;
   sealingPublicKeyV2?: string | null;
+  version?: string;
 }
 
 const MAX_BOUNTY = 50;
@@ -166,6 +168,8 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
     return { template: "funds-leave", asset: assetKind === "eth" ? { kind: "eth" } : { kind: "erc20", address: tokenAddress.trim() as Address } };
   }, [template, getter, lhs, op, rhs, assetKind, tokenAddress, measure, minDrop]);
 
+  // Every new task hands over its exploit after payment, as soon as the running arbiter can do it (0.7.0).
+  const deliverExploit = arbiterDelivers(arbiter?.version);
   const bountyNumber = Number(bounty);
   const bountyOk = /^\d+(\.\d{1,6})?$/.test(bounty) && bountyNumber > 0 && bountyNumber <= MAX_BOUNTY;
 
@@ -215,6 +219,7 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
         maxAttempts,
         requesterKey: plan.ownKey,
         salt: randomSalt(),
+        ...(deliverExploit ? { deliverExploit: true as const } : {}),
       };
       validateTerms(terms, id); // the same check the arbiter runs, so mistakes show here
       setBusy("Sealing in this browser");
@@ -224,7 +229,7 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
         requester: await sealTo(text, plan.ownKey, `task-terms:${id}`),
       };
       setBusy("Publishing");
-      await callApi("/api/tasks", { id, commitment: commitmentOfTerms(terms), bountyUsdg: bounty, maxAttempts, deadlineHours, summary: summary.trim(), terms: sealed, requesterKey: plan.ownKey });
+      await callApi("/api/tasks", { id, commitment: commitmentOfTerms(terms), bountyUsdg: bounty, maxAttempts, deadlineHours, summary: summary.trim(), terms: sealed, requesterKey: plan.ownKey, deliverExploit });
       router.push(`/app/tasks/${id}?just=posted`);
     } catch (caught) {
       if (caught instanceof SealingSecretNeeded) setSecretNeed(caught.need);
@@ -536,6 +541,16 @@ export function PostForm({ wallet, preset = {} }: { wallet: Address | null; pres
             <h3>Public</h3>
             <ul><li>The one-line summary and the bounty</li><li>Your wallet, and later the worker&apos;s</li><li>A hash that commits to the sealed terms</li></ul>
           </div>
+          {deliverExploit ? (
+            <div className="summary__section">
+              <h3>If an exploit works</h3>
+              <ul>
+                <li>The worker is paid, then you get the exploit, sealed to you</li>
+                {targetKind === "source" ? <li>You can run it against {RETESTS_INCLUDED} fixed versions within {RETEST_DAYS} days, at no extra cost</li> : null}
+                <li>Workers see this rule before they ask for the task</li>
+              </ul>
+            </div>
+          ) : null}
           <div className="summary__section">
             <div className="money">
               <div>Bounty <b>{bountyOk ? usdg(bounty) : "check the amount"}</b></div>

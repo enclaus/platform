@@ -153,6 +153,8 @@ export function publicTask(task: TaskRow) {
     wonAt: task.won_at,
     /** Contests: whole tokens a wallet must hold to submit, or null when every wallet may. */
     holderMin: task.holder_min,
+    /** The requester gets the winning exploit once the worker is paid (docs/tasks). */
+    deliverExploit: task.deliver_exploit === 1,
     createdAt: task.created_at,
     updatedAt: task.updated_at,
   };

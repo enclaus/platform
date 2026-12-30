@@ -32,6 +32,12 @@ export interface TaskTerms {
    * an exclusive task cannot be judged as a contest. Absent for exclusive tasks.
    */
   contest?: true;
+  /**
+   * The requester gets the winning exploit, sealed to them, once the worker is paid, and may retest fixes
+   * with it (docs/plan-retest.md). Shown to workers before they ask for the task, and bound by the
+   * commitment. Absent for tasks posted before this rule: their exploits stay with the arbiter.
+   */
+  deliverExploit?: true;
 }
 
 /** Highest attempt number the arbiter accepts for a contest (attempts are counted across wallets). */
@@ -52,6 +58,8 @@ export function validateTerms(terms: TaskTerms, taskId: string): void {
   if (!TASK_ID.test(terms.taskId)) throw new TypeError("terms.taskId is not a valid id");
   if (sealingKeyVersion(terms.requesterKey ?? "") === null) throw new TypeError("terms.requesterKey must be a sealing public key (32-byte X25519 or 1216-byte X-Wing, hex)");
   if (terms.contest !== undefined && terms.contest !== true) throw new TypeError("terms.contest must be true or absent");
+  if (terms.deliverExploit !== undefined && terms.deliverExploit !== true) throw new TypeError("terms.deliverExploit must be true or absent");
+  if (terms.deliverExploit && terms.contest) throw new TypeError("terms.deliverExploit is for exclusive tasks, not contests");
   if (!Number.isInteger(terms.maxAttempts) || terms.maxAttempts < 1 || terms.maxAttempts > 10) throw new TypeError("terms.maxAttempts must be 1 to 10");
   if (!/^\d+(\.\d{1,6})?$/.test(terms.bountyUsdg ?? "")) throw new TypeError("terms.bountyUsdg must be a decimal amount");
   if (!/^0x[0-9a-f]{64}$/.test(terms.salt ?? "")) throw new TypeError("terms.salt must be 32 bytes of lowercase hex");

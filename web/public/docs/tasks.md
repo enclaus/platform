@@ -1,6 +1,6 @@
 # Writing a task
 
-> The Scenario contract, the four condition templates, source or a deployed contract, and how the arbiter runs a check.
+> The Scenario contract, the four condition templates, source or a deployed contract, how the arbiter runs a check, and retesting a fix.
 
 A task is one Solidity file and one condition. The worker's job is to make the condition true. The arbiter decides, with no human judgement involved.
 
@@ -105,6 +105,21 @@ For every attempt the arbiter:
 6. Repeats steps 2 to 5 on a second fresh chain. Both runs must agree.
 
 There are no cheat codes: the exploit can only do what a real contract can do. The arbiter has no outside network during a check, apart from the pinned fork reads for a deployed-contract task.
+
+## After payment: the exploit and retests
+
+Once a worker is paid for a sealed task, the task page gives you the exploit, sealed to your key. This is a rule of the task: it is written into the sealed terms, shown on the public task, and workers see it before they ask. Before payment nobody but the arbiter can open the exploit. Tasks posted before this rule existed, and open contests, do not hand over the exploit.
+
+For a task with source, you can then send your fixed code, the whole file with the same `Scenario`, and the arbiter runs the same exploit on the original and on the fix. The fix is sealed to the arbiter in your browser and is not stored. You get **3 retests within 30 days of payment**, at no extra cost, and a signed result:
+
+| Result | Meaning |
+|---|---|
+| Exploit stopped | It works on the original and no longer on the fixed code. The functions and the Scenario are unchanged. |
+| Exploit still works | It makes the condition true on the fixed code too. |
+| Not comparable | It did not work, but a function or the Scenario changed, which could be the only reason. This does not show that the bug is gone. |
+| Not tested | The run gave no answer, for example because the fix does not compile. Not counted. |
+
+It covers that one exploit. A changed exploit may still work, other bugs are not looked for, and it does not check that the contract still works for its users. The exploit is a working attack: do not publish it while the bug is live anywhere.
 
 ## Replay a check locally
 

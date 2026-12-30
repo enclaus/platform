@@ -24,8 +24,6 @@ export interface MlDsaKeyPair {
   secretKey: Uint8Array;
 }
 
-const context = new TextEncoder().encode(VERDICT_PQ_CONTEXT);
-
 /** The same key pair for the same 32-byte seed (the enclave derives the seed from its key service). */
 export function mlDsaKeyPairFromSeed(seed: Uint8Array): MlDsaKeyPair {
   if (seed.length !== 32) throw new TypeError("the ML-DSA seed must be 32 bytes");
@@ -43,16 +41,30 @@ export function verdictPqBytes(verdict: Verdict): Uint8Array {
 
 /** ML-DSA-65 signature over the verdict, hex without 0x. */
 export function signVerdictPq(verdict: Verdict, secretKey: Uint8Array): string {
-  return toHex(ml_dsa65.sign(verdictPqBytes(verdict), secretKey, { context }));
+  return signPq(verdictPqBytes(verdict), secretKey, VERDICT_PQ_CONTEXT);
+}
+
+/** ML-DSA-65 over exact bytes under a context string, hex without 0x. Each kind of message has its own context. */
+export function signPq(bytes: Uint8Array, secretKey: Uint8Array, context: string): string {
+  return toHex(ml_dsa65.sign(bytes, secretKey, { context: new TextEncoder().encode(context) }));
 }
 
 /** True if `signature` (hex) is a valid ML-DSA-65 signature of the verdict by `publicKey` (hex). Never throws. */
 export function verifyVerdictPq(verdict: Verdict, signature: string, publicKey: string): boolean {
   try {
+    return verifyPq(verdictPqBytes(verdict), signature, publicKey, VERDICT_PQ_CONTEXT);
+  } catch {
+    return false; // a malformed verdict has no bytes to check
+  }
+}
+
+/** True if `signature` (hex) is valid for these bytes, key (hex) and context. Never throws. */
+export function verifyPq(bytes: Uint8Array, signature: string, publicKey: string, context: string): boolean {
+  try {
     const sig = fromHex(signature);
     const key = fromHex(publicKey);
     if (sig.length !== MLDSA65_SIGNATURE_BYTES || key.length !== MLDSA65_PUBLIC_KEY_BYTES) return false;
-    return ml_dsa65.verify(sig, verdictPqBytes(verdict), key, { context });
+    return ml_dsa65.verify(sig, bytes, key, { context: new TextEncoder().encode(context) });
   } catch {
     return false;
   }
