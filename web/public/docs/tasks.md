@@ -59,7 +59,7 @@ The attacker ends with more of an asset than it started with.
 | ERC-20 from a getter | The token address returned by a view on the target, for example `token()` |
 | The target itself | The target is a token: `balanceOf(attacker)` on it |
 
-> **Note** With a token, the check only sees that the attacker's balance went up, not how. If your `Scenario` lets anyone buy that token, deposit for it or claim it for free, a worker can be paid without finding a bug. In that case use ETH or an invariant.
+> **Note** With a token, the check sees that the attacker's balance went up, not how. More tokens count only if the attacker also ends with at least the ETH it started with, so buying the token or depositing ETH for it does not count. If your `Scenario` lets anyone claim the token for free (a faucet or an open mint you meant to have), a worker can still be paid without finding a bug. In that case use ETH or an invariant.
 
 > **Funds leave is for source tasks only.** On a deployed contract (a fork of the live chain), the attacker can gain funds by trading or arbitrage that has nothing to do with the target, so this template would pay for no bug. Use **Target loses** instead.
 
@@ -108,19 +108,32 @@ There are no cheat codes: the exploit can only do what a real contract can do. T
 
 ## Replay a check locally
 
-You can run exactly the same check on your own machine, with no arbiter, no escrow and no payment. It is the quickest way to **verify a fix**: when Enclaus finds an exploit against your contract, patch the contract and replay the same exploit to prove the condition no longer comes true before you redeploy. Workers can use it too, to test an exploit before spending an attempt.
+You can run the same check on your own machine, with no arbiter, no escrow and no payment. Use it to **retest a fix** before you redeploy, or, as a worker, to try an exploit before spending an attempt.
 
-It needs `forge` and `anvil` on your PATH (Foundry). From a checkout of the public repo:
+It needs `forge` and `anvil` on your PATH (Foundry), and the exploit itself. From a checkout of the public repo:
 
 ```bash
-# Prove a fix closes the exploit: exit 0 = fix holds, exit 1 = still exploitable.
 node scripts/replay-exploit.ts \
-  --target Fixed.sol \        # your (patched) source, with a Scenario that deploys it
-  --exploit Exploit.sol \     # the exploit Enclaus found
-  --condition @case.json      # { "condition": …, "scenarioEth": … }, or inline JSON
+  --original Vulnerable.sol \
+  --target Fixed.sol \
+  --exploit Exploit.sol \
+  --condition @case.json
 ```
 
-It compiles once and runs the exploit twice on fresh chains, the same as the arbiter, and prints `FIX HOLDS`, `STILL EXPLOITABLE`, or an `INVALID` / `INCONSISTENT` reading. This proves only whether that one exploit works against that one source: it is not an audit, and a fix holding here does not prove the contract is safe.
+`--original` is the source the exploit worked on. `--target` is your fixed source, with the same Scenario. `case.json` holds `{ "condition": …, "scenarioEth": … }`; inline JSON works too.
+
+It runs the exploit on the original first, then on the fixed code, and prints one of four results:
+
+| Result | Exit code | Meaning |
+|---|---|---|
+| `EXPLOIT STOPPED` | 0 | It works on the original and no longer on the fixed code. The functions and the Scenario are unchanged. |
+| `STILL EXPLOITABLE` | 1 | It still makes the condition true on the fixed code. |
+| `NOT TESTED` | 2, or 3 if two runs disagreed | A source did not run, or the exploit does not work on the original. |
+| `NOT COMPARABLE` | 4 | It did not work, but a function or the Scenario changed, which could be the only reason. The changes are listed. |
+
+Without `--original` the tool runs the exploit on one source and never reports a fix. Until 30 December 2026 it did: it printed `FIX HOLDS` whenever the exploit failed, even when a function was only renamed and the bug was still there. If you relied on that result, run the retest again with `--original`.
+
+A retest covers one exploit. A changed exploit may still work, other bugs are not looked for, and it does not check that the contract still works for its users.
 
 ## Tips for a good task
 

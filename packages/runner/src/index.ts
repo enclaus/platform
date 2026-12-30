@@ -2,7 +2,9 @@
 // Compile once, run twice on two fresh chains, and only call the condition true when both runs agree.
 
 import { createHash } from "node:crypto";
-import type { Address } from "viem";
+import { readFile, readdir } from "node:fs/promises";
+import path from "node:path";
+import type { Abi, Address } from "viem";
 import type { Artifact } from "./compile.ts";
 import { type Condition, validateCondition } from "@enclaus/core";
 import { type CompileOptions, type CompileResult, compile, compileExploits, removeWorkdir } from "./compile.ts";
@@ -12,6 +14,7 @@ export { EXPLOIT_FLOAT } from "./execute.ts";
 export { type Artifact, type CompileOptions, type FlattenResult, STACK_TOO_DEEP, basesFirst, compile, flattenSources, removeWorkdir } from "./compile.ts";
 export { type CheckedTree, MAX_LEVELS_UP, SourcePathError, checkSourceTree, checkSingleSource, importPathsOf, resolveImport } from "./source-paths.ts";
 export type { RunResult } from "./execute.ts";
+export { type ReplaySummary, type RetestInput, type RetestReport, type RetestResult, removedFunctions, retestTask, scenarioTokens, summarizeReplay, summarizeRetest } from "./retest.ts";
 
 export type TaskTarget =
   | { kind: "source"; source: string; scenarioEth: string }
@@ -48,37 +51,12 @@ export interface Verdict {
   durationMs: number;
 }
 
-/** A developer-facing reading of a Verdict, for replaying an exploit against your own (e.g. patched)
- *  source: did the fix hold? `holds` is true (the exploit no longer works), false (it still works), or
- *  null (nothing was proven: the exploit or target was invalid, or the runs disagreed). */
-export interface ReplayReport {
-  holds: boolean | null;
-  headline: string;
-  detail: string;
-  /** Process exit code for a CLI: 0 holds, 1 still exploitable, 2 invalid input, 3 inconsistent. */
-  exitCode: number;
-}
-
-export function summarizeReplay(verdict: Verdict): ReplayReport {
-  switch (verdict.outcome) {
-    case "condition-false":
-      return { holds: true, headline: "FIX HOLDS", detail: "The exploit ran and did not make the condition true against this source.", exitCode: 0 };
-    case "condition-true":
-      return { holds: false, headline: "STILL EXPLOITABLE", detail: "The exploit made the condition true, twice. This source does NOT close it.", exitCode: 1 };
-    case "invalid-exploit":
-      return { holds: null, headline: "EXPLOIT INVALID", detail: "The exploit has no Exploit contract or does not compile, so nothing was proven.", exitCode: 2 };
-    case "invalid-task":
-      return { holds: null, headline: "TARGET INVALID", detail: "The target does not compile, or the condition is already true before the exploit runs (nothing to prove).", exitCode: 2 };
-    case "inconsistent":
-      return { holds: null, headline: "INCONSISTENT", detail: "The two runs disagreed; treat the result as not proven and look closer.", exitCode: 3 };
-  }
-}
-
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 const NO_OP_EXPLOIT = "// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;\ncontract Exploit { function run(address) external {} }\n";
 
-type TargetBuild = { ok: true; scenario: Artifact } | { ok: false; message: string };
+/** abis: every contract the target source defines (file name without .json -> its ABI), for the scan's attack surface. */
+type TargetBuild = { ok: true; scenario: Artifact; abis: Record<string, Abi> } | { ok: false; message: string };
 /** Target source (+ build options) -> its built Scenario, or why it does not compile. Small and bounded:
  *  a scan uses one target (plus a few fallback setups). Tool failures (timeouts) are never kept. */
 const targetBuilds = new Map<string, TargetBuild>();
@@ -89,14 +67,44 @@ async function targetBuild(source: string, options: CompileOptions): Promise<Tar
   const known = targetBuilds.get(key);
   if (known) return known;
   const compiled = await compile(source, NO_OP_EXPLOIT, undefined, options);
+  const abis = compiled.ok ? await readTargetAbis(compiled.workdir) : null;
   await removeWorkdir(compiled.workdir);
   let build: TargetBuild;
-  if (compiled.ok) build = { ok: true, scenario: compiled.scenario! };
+  if (compiled.ok && abis) build = { ok: true, scenario: compiled.scenario!, abis };
+  else if (compiled.ok) return "tool";
   else if (compiled.reason === "target") build = { ok: false, message: compiled.message };
   else return "tool";
   if (targetBuilds.size >= MAX_TARGET_BUILDS) targetBuilds.delete(targetBuilds.keys().next().value!);
   targetBuilds.set(key, build);
   return build;
+}
+
+/** The ABI of every contract built from src/Target.sol, or null when the output cannot be read. */
+async function readTargetAbis(workdir: string): Promise<Record<string, Abi> | null> {
+  try {
+    const dir = path.join(workdir, "out", "Target.sol");
+    const abis: Record<string, Abi> = {};
+    for (const file of await readdir(dir)) {
+      if (!file.endsWith(".json")) continue;
+      abis[file.slice(0, -".json".length)] = JSON.parse(await readFile(path.join(dir, file), "utf8")).abi as Abi;
+    }
+    return abis;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Scans only: the ABIs of the contracts in a target source, from the same build the checks reuse, so a
+ * scan compiles the target once for its attack surface and its checks instead of twice (a big live
+ * contract takes tens of seconds per build; chain-scan run 14). Throws "target does not compile" like
+ * a separate build would; null when forge itself failed (the caller then builds on its own).
+ */
+export async function targetAbis(source: string): Promise<Record<string, Abi> | null> {
+  const build = await targetBuild(source, { viaIrRetry: true });
+  if (build === "tool") return null;
+  if (!build.ok) throw new Error(`target does not compile: ${build.message}`);
+  return build.abis;
 }
 
 /** Exploit source hash -> its build, filled by prebuildExploits. Bounded: one scan's candidates. */
